@@ -224,6 +224,10 @@ func (s *Server) dispatch(req Request) {
 				InlayHintProvider:       true,
 				DocumentSymbolProvider:  true,
 				WorkspaceSymbolProvider: true,
+				SignatureHelpProvider: &SignatureHelpOptions{
+					TriggerCharacters: []string{"(", ","},
+				},
+				CodeActionProvider: true,
 				SemanticTokensProvider: &SemanticTokensOptions{
 					Legend: SemanticTokensLegend{TokenTypes: SemanticTokenTypes},
 					Full:   true,
@@ -436,6 +440,58 @@ func (s *Server) dispatch(req Request) {
 				symbols = []SymbolInformation{}
 			}
 			s.sendResponse(req.ID, symbols, nil)
+		}
+
+	case "textDocument/signatureHelp":
+		var params struct {
+			TextDocument TextDocumentIdentifier `json:"textDocument"`
+			Position     Position               `json:"position"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err == nil {
+			s.docsMu.RLock()
+			doc, ok := s.documents[params.TextDocument.URI]
+			s.docsMu.RUnlock()
+			if !ok {
+				s.sendResponse(req.ID, nil, nil)
+				return
+			}
+			s.sendResponse(req.ID, ComputeSignatureHelp(doc.Content, params.Position), nil)
+		}
+
+	case "textDocument/codeAction":
+		var params CodeActionParams
+		if err := json.Unmarshal(req.Params, &params); err == nil {
+			s.docsMu.RLock()
+			doc, ok := s.documents[params.TextDocument.URI]
+			s.docsMu.RUnlock()
+			if !ok {
+				s.sendResponse(req.ID, []CodeAction{}, nil)
+				return
+			}
+			formatted, err := formatter.Format(doc.Content)
+			if err != nil {
+				s.sendResponse(req.ID, []CodeAction{}, nil)
+				return
+			}
+			lines := strings.Split(doc.Content, "\n")
+			endLine := len(lines) - 1
+			if endLine < 0 {
+				endLine = 0
+			}
+			edit := &WorkspaceEdit{Changes: map[string][]TextEdit{
+				params.TextDocument.URI: {{
+					Range: Range{
+						Start: Position{Line: 0, Character: 0},
+						End:   Position{Line: endLine, Character: len(lines[endLine])},
+					},
+					NewText: formatted,
+				}},
+			}}
+			s.sendResponse(req.ID, []CodeAction{{
+				Title: "Format document",
+				Kind:  "source.format",
+				Edit:  edit,
+			}}, nil)
 		}
 
 	case "textDocument/inlayHint":
