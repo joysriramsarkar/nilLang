@@ -29,9 +29,9 @@ format("score=", 40 + 2.5);
 		t.Fatalf("decoded bytecode execution failed: %v", err)
 	}
 
-	result, ok := machine.LastPoppedStackElem().(*object.String)
+	result, ok := machine.StackTop().(*object.String)
 	if !ok || result.Value != "score=42.5" {
-		t.Fatalf("expected score=42.5, got %T (%+v)", machine.LastPoppedStackElem(), machine.LastPoppedStackElem())
+		t.Fatalf("expected score=42.5, got %T (%+v)", machine.StackTop(), machine.StackTop())
 	}
 }
 

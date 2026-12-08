@@ -63,7 +63,8 @@
     "mir": {
       "description": "HIR to MIR lowering into the VM.",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "232 of the conformance corpus programs produce the same answer through AST bytecode and MIR; container writes, break/continue, recursion, match, while-let, safe access and function globals now agree. The remaining 17 need closures or task/await lowering and are refused explicitly, so an authoritative switch is blocked on those two constructs." },
+        "language_core":         { "status": "stable",       "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "All 249 conformance programs produce the same answer through AST bytecode and MIR. Closures (including mutable captures through shared cells) and task/await are lowered." },
+        "modules_imports":       { "status": "partial",      "evidence": "pkg/compiler/import_parity_test.go", "limitations": "MIR has no module-linking step yet, so an import selects the AST backend in the default auto mode (with a warning); --backend=mir refuses instead." },
         "scope_shadowing":       { "status": "stable",       "evidence": "tests/scope_corpus_test.go — per-pass loop bindings and shadowed lets agree across backends including AOT." },
         "typed_hir":             { "status": "partial",      "limitations": "Typed HIR is the input; it is not yet the only input." },
         "ssa_cfg_optimizer":     { "status": "partial",      "evidence": "compiler/mir/engines_test.go", "limitations": "Optimized and unoptimized output parity is required but the optimizer is not enabled everywhere, so the requirement is only partially discharged." },
