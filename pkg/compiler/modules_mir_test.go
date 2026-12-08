@@ -63,11 +63,19 @@ func TestMIRRejectsCircularFileModules(t *testing.T) {
 	}
 }
 
-func TestMIRRefusesNativeModuleImports(t *testing.T) {
-	program := parseForMIR(t, `import { ofMinor, format } from "money"; ofMinor(1);`)
-	_, err := CompileViaMirInDir(program, "")
-	if err == nil || !strings.Contains(err.Error(), "native module") {
-		t.Fatalf("expected native-module refusal, got %v", err)
+func TestMIRSupportsNativeModuleImports(t *testing.T) {
+	program := parseForMIR(t, `import { format } from "money"; let result = 1;`)
+	bc, err := CompileViaMirInDir(program, "")
+	if err != nil {
+		t.Fatalf("native module import refused: %v", err)
+	}
+	machine := vm.New(bc)
+	if err := machine.Run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	value, ok := machine.GlobalByName("result")
+	if !ok || value.Inspect() != "1" {
+		t.Fatalf("result = %v, want 1", value)
 	}
 }
 

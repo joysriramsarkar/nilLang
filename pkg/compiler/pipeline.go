@@ -98,9 +98,6 @@ func CompileViaMirInDir(program *ast.Program, sourceDir string) (*compiler.Bytec
 		}
 		program = inlined
 	}
-	if programHasNativeImports(program) {
-		return nil, fmt.Errorf("MIR backend does not support native module imports")
-	}
 
 	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(program))
 	mirProg := mir.NewLowerer().LowerHIR(optimized)
@@ -290,7 +287,7 @@ func (p *Pipeline) Compile() error {
 			return fmt.Errorf("[E0000] MIR bytecode compilation failed: %w", err)
 		}
 		// Auto keeps the language runnable while MIR is still being completed
-		// for native modules. The fallback is recorded, so a build that used the
+		// for a construct MIR explicitly refuses. The fallback is recorded, so a build that used the
 		// AST path says so instead of pretending the canonical path handled it.
 		p.warnings = append(p.warnings,
 			fmt.Sprintf("canonical IR path declined this program, using AST backend: %v", err))

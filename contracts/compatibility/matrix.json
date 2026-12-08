@@ -64,7 +64,7 @@
       "description": "HIR to MIR lowering into the VM.",
       "features": {
         "language_core":         { "status": "stable",       "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "All 249 conformance programs produce the same answer through AST bytecode and MIR. Closures (including mutable captures through shared cells) and task/await are lowered." },
-        "modules_imports":       { "status": "partial",      "evidence": "pkg/compiler/import_parity_test.go, pkg/compiler/modules_mir_test.go", "limitations": "File-module imports are inlined into MIR, including `as` export hashes and cycle detection. Native module imports still select the AST backend in auto mode; --backend=mir refuses them." },
+        "modules_imports":       { "status": "stable",       "evidence": "pkg/compiler/import_parity_test.go, pkg/compiler/modules_mir_test.go", "limitations": "File modules are inlined before HIR lowering (alias exports, nested imports, cycle detection); native modules expand to the __native_module__ builtin plus field binds." },
         "scope_shadowing":       { "status": "stable",       "evidence": "tests/scope_corpus_test.go — per-pass loop bindings and shadowed lets agree across backends including AOT." },
         "typed_hir":             { "status": "partial",      "limitations": "Typed HIR is the input; it is not yet the only input." },
         "ssa_cfg_optimizer":     { "status": "partial",      "evidence": "compiler/mir/engines_test.go", "limitations": "Optimized and unoptimized output parity is required but the optimizer is not enabled everywhere, so the requirement is only partially discharged." },

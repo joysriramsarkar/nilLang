@@ -38,9 +38,12 @@ func inlineProgram(program *ast.Program, sourceDir string, visited map[string]bo
 			out.Statements = append(out.Statements, stmt)
 			continue
 		}
-		if imp.Path == nil || !isFileModulePath(imp.Path.Value) {
-			// Native module: leave it for the AST fallback to bind.
+		if imp.Path == nil {
 			out.Statements = append(out.Statements, stmt)
+			continue
+		}
+		if !isFileModulePath(imp.Path.Value) {
+			out.Statements = append(out.Statements, nativeImportStatements(imp)...)
 			continue
 		}
 
@@ -136,18 +139,68 @@ func aliasHash(imp *ast.ImportStatement, names []string) ast.Statement {
 	}
 }
 
-// programHasNativeImports reports whether any native module import is left after
-// file modules have been expanded.
-func programHasNativeImports(program *ast.Program) bool {
-	if program == nil {
-		return false
+// nativeImportStatements expands a host-module import into ordinary AST:
+//
+//	let M = __native_module__("money");
+//	let ofMinor = M["ofMinor"];
+//
+// The runtime registers __native_module__ as a builtin, and the MIR emitter has
+// the same builtin table, so no new native binding is needed.
+func nativeImportStatements(imp *ast.ImportStatement) []ast.Statement {
+	if imp.Path == nil {
+		return nil
 	}
-	for _, stmt := range program.Statements {
-		if imp, ok := stmt.(*ast.ImportStatement); ok {
-			if imp.Path == nil || !isFileModulePath(imp.Path.Value) {
-				return true
-			}
+	tok := imp.Token
+	path := imp.Path.Value
+
+	bindName := ""
+	if imp.Alias != nil {
+		bindName = imp.Alias.Value
+	}
+	if bindName == "" {
+		bindName = moduleBaseName(path)
+	}
+
+	load := &ast.LetStatement{
+		Token: tok,
+		Name:  &ast.Identifier{Token: tok, Value: bindName},
+		Value: &ast.CallExpression{
+			Token: tok,
+			Function: &ast.Identifier{
+				Token: tok,
+				Value: "__native_module__",
+			},
+			Arguments: []ast.Expression{
+				&ast.StringLiteral{Token: tok, Value: path},
+			},
+		},
+	}
+
+	out := []ast.Statement{load}
+	for _, name := range imp.Names {
+		if name == nil || name.Value == "" {
+			continue
 		}
+		out = append(out, &ast.LetStatement{
+			Token: tok,
+			Name:  &ast.Identifier{Token: name.Token, Value: name.Value},
+			Value: &ast.IndexExpression{
+				Token: tok,
+				Left:  &ast.Identifier{Token: tok, Value: bindName},
+				Index: &ast.StringLiteral{Token: name.Token, Value: name.Value},
+			},
+		})
 	}
-	return false
+	return out
+}
+
+func moduleBaseName(path string) string {
+	path = strings.TrimSuffix(strings.TrimSpace(path), ".nil")
+	if idx := strings.LastIndex(path, "/"); idx >= 0 {
+		path = path[idx+1:]
+	}
+	if path == "" {
+		return "module"
+	}
+	return path
 }
