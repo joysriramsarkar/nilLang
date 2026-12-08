@@ -260,6 +260,12 @@ func (c *Checker) initBuiltins() {
 
 	// 2-argument Builtins
 	c.registerBuiltin("push", []types.Type{types.Any, types.Any}, 2, 2, types.Any, "pure")
+	c.registerBuiltin("reverse", []types.Type{types.Any}, 1, 1, types.Any, "pure")
+	c.registerBuiltin("sort", []types.Type{types.Any}, 1, 1, types.Any, "pure")
+	c.registerBuiltin("keys", []types.Type{types.Any}, 1, 1, types.Any, "pure")
+	c.registerBuiltin("values", []types.Type{types.Any}, 1, 1, types.Any, "pure")
+	c.registerBuiltin("hasKey", []types.Type{types.Any, types.Any}, 2, 2, types.Bool, "pure")
+	c.registerBuiltin("indexOf", []types.Type{types.Any, types.Any}, 2, 2, types.Int, "pure")
 	c.registerBuiltin("append", []types.Type{types.Any, types.Any}, 2, 2, types.Any, "pure")
 	c.registerBuiltin("join", []types.Type{types.Any, types.String}, 2, 2, types.String, "pure")
 	c.registerBuiltin("contains", []types.Type{types.Any, types.Any}, 2, 2, types.Bool, "pure")

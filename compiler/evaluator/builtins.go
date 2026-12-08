@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,93 @@ import (
 )
 
 var stdinReader = bufio.NewReader(os.Stdin)
+
+func builtinReverse(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("wrong number of arguments. got=%d, want=1", len(args))
+	}
+	items, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("argument to `reverse` must be an array, got %s", args[0].Type())
+	}
+	out := make([]object.Object, len(items.Elements))
+	for i, item := range items.Elements {
+		out[len(items.Elements)-1-i] = item
+	}
+	return &object.Array{Elements: out}
+}
+
+// builtinSort returns a new sorted array. Integers, floats and strings are
+// supported; a mixed array is refused rather than ordered by an arbitrary rule.
+func builtinSort(args ...object.Object) object.Object {
+	if len(args) != 1 {
+		return newError("wrong number of arguments. got=%d, want=1", len(args))
+	}
+	items, ok := args[0].(*object.Array)
+	if !ok {
+		return newError("argument to `sort` must be an array, got %s", args[0].Type())
+	}
+	out := make([]object.Object, len(items.Elements))
+	copy(out, items.Elements)
+	if len(out) < 2 {
+		return &object.Array{Elements: out}
+	}
+
+	switch out[0].(type) {
+	case *object.Integer:
+		for _, item := range out {
+			if _, ok := item.(*object.Integer); !ok {
+				return newError("`sort` cannot order mixed element types")
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].(*object.Integer).Value < out[j].(*object.Integer).Value
+		})
+	case *object.Float:
+		for _, item := range out {
+			if _, ok := item.(*object.Float); !ok {
+				return newError("`sort` cannot order mixed element types")
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].(*object.Float).Value < out[j].(*object.Float).Value
+		})
+	case *object.String:
+		for _, item := range out {
+			if _, ok := item.(*object.String); !ok {
+				return newError("`sort` cannot order mixed element types")
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].(*object.String).Value < out[j].(*object.String).Value
+		})
+	default:
+		return newError("`sort` supports integers, floats and strings, got %s", out[0].Type())
+	}
+	return &object.Array{Elements: out}
+}
+
+// collectionObjectsEqual compares the scalar values indexOf can meaningfully
+// match. evalObjectsEqual answers pointer identity for numbers, which is right
+// for `==` on interned objects but wrong for searching a literal array.
+func collectionObjectsEqual(left, right object.Object) bool {
+	if left == nil || right == nil || left.Type() != right.Type() {
+		return left == right
+	}
+	switch l := left.(type) {
+	case *object.Integer:
+		r, ok := right.(*object.Integer)
+		return ok && l.Value == r.Value
+	case *object.Float:
+		r, ok := right.(*object.Float)
+		return ok && l.Value == r.Value
+	case *object.String:
+		r, ok := right.(*object.String)
+		return ok && l.Value == r.Value
+	default:
+		return evalObjectsEqual(left, right)
+	}
+}
 
 var Builtins = map[string]*object.Builtin{
 	// __native_module__ resolves a registered native module (web, data,
@@ -427,6 +515,74 @@ var Builtins = map[string]*object.Builtin{
 				}
 			}
 			return &object.String{Value: string(runes[start:end])}
+		},
+	},
+	"reverse": {
+		Fn: builtinReverse,
+	},
+	"sort": {
+		Fn: builtinSort,
+	},
+	"keys": {
+		Fn: func(args ...object.Object) object.Object {
+			if len(args) != 1 {
+				return newError("wrong number of arguments. got=%d, want=1", len(args))
+			}
+			hash, ok := args[0].(*object.Hash)
+			if !ok {
+				return newError("argument to `keys` must be a hash, got %s", args[0].Type())
+			}
+			out := make([]object.Object, 0)
+			for _, pair := range hash.OrderedPairs() {
+				out = append(out, pair.Key)
+			}
+			return &object.Array{Elements: out}
+		},
+	},
+	"values": {
+		Fn: func(args ...object.Object) object.Object {
+			if len(args) != 1 {
+				return newError("wrong number of arguments. got=%d, want=1", len(args))
+			}
+			hash, ok := args[0].(*object.Hash)
+			if !ok {
+				return newError("argument to `values` must be a hash, got %s", args[0].Type())
+			}
+			out := make([]object.Object, 0)
+			for _, pair := range hash.OrderedPairs() {
+				out = append(out, pair.Value)
+			}
+			return &object.Array{Elements: out}
+		},
+	},
+	"hasKey": {
+		Fn: func(args ...object.Object) object.Object {
+			if len(args) != 2 {
+				return newError("wrong number of arguments. got=%d, want=2", len(args))
+			}
+			hash, ok := args[0].(*object.Hash)
+			if !ok {
+				return newError("first argument to `hasKey` must be a hash, got %s", args[0].Type())
+			}
+			_, found := hash.Get(args[1])
+			return nativeBoolToBooleanObject(found)
+		},
+	},
+	"indexOf": {
+		Fn: func(args ...object.Object) object.Object {
+			if len(args) != 2 {
+				return newError("wrong number of arguments. got=%d, want=2", len(args))
+			}
+			items, ok := args[0].(*object.Array)
+			if !ok {
+				return newError("first argument to `indexOf` must be an array, got %s", args[0].Type())
+			}
+			for i, item := range items.Elements {
+				if collectionObjectsEqual(item, args[1]) {
+					return &object.Integer{Value: int64(i)}
+				}
+			}
+			return &object.Integer{Value: -1}
 		},
 	},
 	"clear": {
