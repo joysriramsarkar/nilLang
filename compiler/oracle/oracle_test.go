@@ -1,6 +1,7 @@
 package oracle
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -64,4 +65,99 @@ func TestVerifiedNoveltyPipeline(t *testing.T) {
 	if !found || sym.State != StateVerified {
 		t.Errorf("Expected QuickSort to be registered as VERIFIED in oracle")
 	}
+}
+
+func verifiedFinalState(t *testing.T, prop *NoveltyProposal) *NoveltyReport {
+	t.Helper()
+	return NewVerifiedNoveltyEngine(NewCompilerOracle()).Verify(prop)
+}
+
+func TestVerifiedNoveltyRequiresExecutableTests(t *testing.T) {
+	if prop := (&NoveltyProposal{Name: "empty"}); true {
+		report := verifiedFinalState(t, prop)
+		if report.FinalState == StateVerified {
+			t.Fatal("a proposal with no test suite was certified")
+		}
+		if !strings.Contains(stageMessage(report, 4), "No executable test suite") {
+			t.Fatalf("expected a stage-4 refusal, got %q", stageMessage(report, 4))
+		}
+	}
+
+	t.Run("no assertions", func(t *testing.T) {
+		report := verifiedFinalState(t, &NoveltyProposal{
+			Name:       "no-assert",
+			SourceCode: `let x = 1;`,
+			Tests:      `let y = 2;`,
+		})
+		if report.FinalState == StateVerified {
+			t.Fatal("a test suite with no assertions was certified")
+		}
+		if !strings.Contains(stageMessage(report, 4), "no assert") {
+			t.Fatalf("expected a missing-assertion refusal, got %q", stageMessage(report, 4))
+		}
+	})
+
+	t.Run("failing assertion", func(t *testing.T) {
+		report := verifiedFinalState(t, &NoveltyProposal{
+			Name:       "failing",
+			SourceCode: `fn id(x) { return x; }`,
+			Tests:      `assert(id(1) == 2, "boom");`,
+		})
+		if report.FinalState == StateVerified {
+			t.Fatal("a failing assertion was certified")
+		}
+		if !strings.Contains(stageMessage(report, 4), "boom") {
+			t.Fatalf("expected the assertion message in stage 4, got %q", stageMessage(report, 4))
+		}
+	})
+
+	t.Run("syntax error", func(t *testing.T) {
+		report := verifiedFinalState(t, &NoveltyProposal{
+			Name:       "syntax",
+			SourceCode: `let x = 1;`,
+			Tests:      `assert(true`,
+		})
+		if report.FinalState == StateVerified {
+			t.Fatal("an unparseable test suite was certified")
+		}
+	})
+}
+
+func TestVerifiedNoveltyExecutesPassingTests(t *testing.T) {
+	report := verifiedFinalState(t, &NoveltyProposal{
+		Name:       "doubler",
+		Author:     "AI-Developer",
+		SourceCode: `fn double(n) { return n * 2; }`,
+		Tests:      `assert(double(2) == 4, "double");`,
+	})
+	if report.FinalState != StateVerified {
+		t.Fatalf("a passing suite was not certified: %s", stageMessage(report, 4))
+	}
+	if !strings.Contains(stageMessage(report, 4), "Executed 1 assertion") {
+		t.Fatalf("stage 4 did not report execution: %q", stageMessage(report, 4))
+	}
+}
+
+func TestVerifiedNoveltyRejectsUnknownCapabilities(t *testing.T) {
+	report := verifiedFinalState(t, &NoveltyProposal{
+		Name:         "unknown-cap",
+		SourceCode:   `let x = 1;`,
+		Tests:        `assert(true);`,
+		Capabilities: []string{"telekinesis"},
+	})
+	if report.FinalState == StateVerified {
+		t.Fatal("a proposal with an unenforceable capability was certified")
+	}
+	if !strings.Contains(stageMessage(report, 5), "Unknown capability") {
+		t.Fatalf("expected a stage-5 refusal, got %q", stageMessage(report, 5))
+	}
+}
+
+func stageMessage(report *NoveltyReport, index int) string {
+	for _, stage := range report.Stages {
+		if stage.StageIndex == index {
+			return stage.Message
+		}
+	}
+	return ""
 }

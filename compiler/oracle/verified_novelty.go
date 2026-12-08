@@ -4,10 +4,14 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/joysriramsarkar/nilLang/compiler/capability"
+	"github.com/joysriramsarkar/nilLang/compiler/evaluator"
 	"github.com/joysriramsarkar/nilLang/compiler/hir"
 	"github.com/joysriramsarkar/nilLang/compiler/lexer"
 	"github.com/joysriramsarkar/nilLang/compiler/mir"
+	"github.com/joysriramsarkar/nilLang/compiler/object"
 	"github.com/joysriramsarkar/nilLang/compiler/parser"
+	"github.com/joysriramsarkar/nilLang/compiler/token"
 	"github.com/joysriramsarkar/nilLang/compiler/typecheck"
 )
 
@@ -123,17 +127,11 @@ func (e *VerifiedNoveltyEngine) Verify(prop *NoveltyProposal) *NoveltyReport {
 	})
 
 	// ── STAGE 4: Unit & Property Assertion Test Suite ──
-	testPassed := true
-	testMsg := "Unit test assertions executed and passed"
-	if prop.Tests != "" {
-		tl := lexer.New(prop.Tests)
-		tp := parser.New(tl)
-		_ = tp.ParseProgram()
-		if len(tp.Errors()) > 0 {
-			testPassed = false
-			testMsg = "Test suite syntax error"
-		}
-	}
+	//
+	// The suite is executed, not merely parsed. A proposal with no tests, no
+	// assertions, a failing assertion, or a test that does not compile cannot
+	// reach Verified: parsing a file proves only that it is a file.
+	testPassed, testMsg := runTestSuite(prop)
 	report.Stages = append(report.Stages, StageResult{
 		StageIndex: 4,
 		Name:       "Unit & Property Assertion Suite",
@@ -148,9 +146,15 @@ func (e *VerifiedNoveltyEngine) Verify(prop *NoveltyProposal) *NoveltyReport {
 	secPassed := true
 	secMsg := "Capability sandbox audit clean"
 	for _, c := range prop.Capabilities {
-		if strings.EqualFold(c, "RawRoot") || strings.EqualFold(c, "DirectHardwareWrite") {
+		normalized := capability.NormalizeName(c)
+		if normalized == "rawroot" || normalized == "directhardwarewrite" {
 			secPassed = false
 			secMsg = fmt.Sprintf("Illegal un-sandboxed capability requested: %s", c)
+			break
+		}
+		if !knownCapability(normalized) {
+			secPassed = false
+			secMsg = fmt.Sprintf("Unknown capability %q is not part of the runtime capability set", c)
 			break
 		}
 	}
@@ -185,4 +189,92 @@ func (e *VerifiedNoveltyEngine) Verify(prop *NoveltyProposal) *NoveltyReport {
 	})
 
 	return report
+}
+
+// runTestSuite parses, type-checks and executes a proposal's tests against its
+// source, in one program so the tests can call what the source declares.
+//
+// It deliberately refuses to certify a suite that has nothing to run. The
+// previous implementation only parsed the tests; an empty suite and a suite
+// whose assertions were never evaluated both reached Verified.
+func runTestSuite(prop *NoveltyProposal) (bool, string) {
+	if strings.TrimSpace(prop.Tests) == "" {
+		return false, "No executable test suite: a proposal without tests cannot be Verified"
+	}
+	assertions := countAssertions(prop.Tests)
+	if assertions == 0 {
+		return false, "Test suite contains no assert(...) calls"
+	}
+
+	combined := prop.SourceCode + "\n" + prop.Tests
+	l := lexer.New(combined)
+	p := parser.New(l)
+	prog := p.ParseProgram()
+	if errs := p.Errors(); len(errs) > 0 {
+		return false, fmt.Sprintf("Test suite syntax error: %s", strings.Join(errs, "; "))
+	}
+
+	checker := typecheck.NewChecker()
+	for _, c := range prop.Capabilities {
+		checker.EnableCapability(c)
+	}
+	if !checker.CheckProgram(prog) {
+		var msgs []string
+		for _, d := range checker.Diagnostics {
+			msgs = append(msgs, d.Message)
+		}
+		return false, fmt.Sprintf("Test suite does not type-check: %s", strings.Join(msgs, "; "))
+	}
+
+	env := object.NewEnvironment()
+	for name, builtin := range evaluator.Builtins {
+		env.Set(name, builtin)
+	}
+
+	previousChecker := evaluator.GetCapabilityChecker()
+	evaluator.SetCapabilityChecker(capability.GrantChecker(prop.Capabilities))
+	defer evaluator.SetCapabilityChecker(previousChecker)
+
+	result := evaluator.Eval(prog, env)
+	if result != nil && result.Type() == object.ERROR_OBJ {
+		return false, fmt.Sprintf("Test suite failed: %s", result.Inspect())
+	}
+
+	return true, fmt.Sprintf("Executed %d assertion(s) successfully", assertions)
+}
+
+// countAssertions counts `assert(` tokens in a source fragment. A token scan is
+// enough here: the fragment is about to be parsed and type-checked anyway, and
+// the scan only answers whether there is anything to execute.
+func countAssertions(source string) int {
+	l := lexer.New(source)
+	count := 0
+	previousWasAssert := false
+	for {
+		tok := l.NextToken()
+		if tok.Type == token.EOF {
+			return count
+		}
+		if previousWasAssert && tok.Type == token.LPAREN {
+			count++
+		}
+		previousWasAssert = tok.Type == token.IDENT && tok.Literal == "assert"
+	}
+}
+
+// knownCapability is the runtime's capability vocabulary. A verifier should not
+// certify a proposal that asks for a name the host cannot enforce.
+func knownCapability(name string) bool {
+	switch name {
+	case capability.Core, capability.Stdout, capability.Stderr, capability.Stdin,
+		capability.Clock, capability.Environment, capability.Filesystem,
+		capability.Process, capability.Network, capability.Database,
+		capability.Crypto, capability.Random, capability.Clipboard,
+		capability.Device, capability.Sensors, capability.Camera,
+		capability.Location, capability.Notifications, capability.UI,
+		capability.Async:
+		return true
+	default:
+		return false
+	}
 }
