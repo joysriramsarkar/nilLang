@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -15,6 +16,85 @@ import (
 // word-boundary occurrence of NAME.
 
 var declPattern = regexp.MustCompile(`^\s*(?:let|const|fn|entity|component|state|struct|enum|trait|type)\s+([\p{L}_][\p{L}\p{N}_]*)`)
+
+// outlinePattern captures the declaration keyword as well as the name, because
+// the outline's SymbolKind is derived from the keyword.
+var outlinePattern = regexp.MustCompile(`^\s*(let|const|fn|entity|component|state|struct|enum|trait|type)\s+([\p{L}_][\p{L}\p{N}_]*)`)
+
+// LSP SymbolKind values used by the outline.
+const (
+	symbolKindClass     = 5
+	symbolKindEnum      = 10
+	symbolKindInterface = 11
+	symbolKindFunction  = 12
+	symbolKindVariable  = 13
+	symbolKindStruct    = 23
+)
+
+// ComputeDocumentSymbols returns the outline of one document.
+func ComputeDocumentSymbols(content string) []DocumentSymbol {
+	lines := strings.Split(content, "\n")
+	out := make([]DocumentSymbol, 0)
+	for i, line := range lines {
+		m := outlinePattern.FindStringSubmatchIndex(line)
+		if m == nil {
+			continue
+		}
+		keyword := line[m[2]:m[3]]
+		name := line[m[4]:m[5]]
+		start, end := m[4], m[5]
+		out = append(out, DocumentSymbol{
+			Name:           name,
+			Kind:           symbolKindFor(keyword),
+			Range:          Range{Start: Position{Line: i, Character: 0}, End: Position{Line: i, Character: len(line)}},
+			SelectionRange: Range{Start: Position{Line: i, Character: start}, End: Position{Line: i, Character: end}},
+		})
+	}
+	return out
+}
+
+// ComputeWorkspaceSymbols returns matching symbols across every open document.
+func ComputeWorkspaceSymbols(documents map[string]string, query string) []SymbolInformation {
+	query = strings.ToLower(strings.TrimSpace(query))
+	out := make([]SymbolInformation, 0)
+
+	uris := make([]string, 0, len(documents))
+	for uri := range documents {
+		uris = append(uris, uri)
+	}
+	sort.Strings(uris)
+
+	for _, uri := range uris {
+		for _, symbol := range ComputeDocumentSymbols(documents[uri]) {
+			if query != "" && !strings.Contains(strings.ToLower(symbol.Name), query) {
+				continue
+			}
+			out = append(out, SymbolInformation{
+				Name:     symbol.Name,
+				Kind:     symbol.Kind,
+				Location: Location{URI: uri, Range: symbol.Range},
+			})
+		}
+	}
+	return out
+}
+
+func symbolKindFor(keyword string) int {
+	switch keyword {
+	case "fn":
+		return symbolKindFunction
+	case "struct", "entity":
+		return symbolKindStruct
+	case "enum":
+		return symbolKindEnum
+	case "trait":
+		return symbolKindInterface
+	case "component", "type":
+		return symbolKindClass
+	default:
+		return symbolKindVariable
+	}
+}
 
 func isWordChar(r rune) bool { return isIdentChar(r) }
 

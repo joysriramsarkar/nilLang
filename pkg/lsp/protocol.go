@@ -115,6 +115,8 @@ type ServerCapabilities struct {
 	ReferencesProvider         bool                     `json:"referencesProvider,omitempty"`
 	RenameProvider             bool                     `json:"renameProvider,omitempty"`
 	InlayHintProvider          bool                     `json:"inlayHintProvider,omitempty"`
+	DocumentSymbolProvider     bool                     `json:"documentSymbolProvider,omitempty"`
+	WorkspaceSymbolProvider    bool                     `json:"workspaceSymbolProvider,omitempty"`
 	SemanticTokensProvider     *SemanticTokensOptions   `json:"semanticTokensProvider,omitempty"`
 }
 
@@ -130,6 +132,25 @@ type SemanticTokensLegend struct {
 type CompletionServerOptions struct {
 	ResolveProvider   bool     `json:"resolveProvider"`
 	TriggerCharacters []string `json:"triggerCharacters,omitempty"`
+}
+
+// DocumentSymbol is the LSP outline shape for one declaration.
+type DocumentSymbol struct {
+	Name           string `json:"name"`
+	Kind           int    `json:"kind"`
+	Range          Range  `json:"range"`
+	SelectionRange Range  `json:"selectionRange"`
+}
+
+// SymbolInformation is the flat workspace-symbol shape.
+type SymbolInformation struct {
+	Name     string   `json:"name"`
+	Kind     int      `json:"kind"`
+	Location Location `json:"location"`
+}
+
+type WorkspaceSymbolParams struct {
+	Query string `json:"query"`
 }
 
 type InitializeResult struct {

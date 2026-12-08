@@ -218,10 +218,12 @@ func (s *Server) dispatch(req Request) {
 					ResolveProvider:   false,
 					TriggerCharacters: []string{".", ":"},
 				},
-				DefinitionProvider: true,
-				ReferencesProvider: true,
-				RenameProvider:     true,
-				InlayHintProvider:  true,
+				DefinitionProvider:      true,
+				ReferencesProvider:      true,
+				RenameProvider:          true,
+				InlayHintProvider:       true,
+				DocumentSymbolProvider:  true,
+				WorkspaceSymbolProvider: true,
 				SemanticTokensProvider: &SemanticTokensOptions{
 					Legend: SemanticTokensLegend{TokenTypes: SemanticTokenTypes},
 					Full:   true,
@@ -399,6 +401,41 @@ func (s *Server) dispatch(req Request) {
 				edits = []TextEdit{}
 			}
 			s.sendResponse(req.ID, edits, nil)
+		}
+
+	case "textDocument/documentSymbol":
+		var params struct {
+			TextDocument TextDocumentIdentifier `json:"textDocument"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err == nil {
+			s.docsMu.RLock()
+			doc, ok := s.documents[params.TextDocument.URI]
+			s.docsMu.RUnlock()
+			if !ok {
+				s.sendResponse(req.ID, []DocumentSymbol{}, nil)
+				return
+			}
+			symbols := ComputeDocumentSymbols(doc.Content)
+			if symbols == nil {
+				symbols = []DocumentSymbol{}
+			}
+			s.sendResponse(req.ID, symbols, nil)
+		}
+
+	case "workspace/symbol":
+		var params WorkspaceSymbolParams
+		if err := json.Unmarshal(req.Params, &params); err == nil {
+			s.docsMu.RLock()
+			documents := make(map[string]string, len(s.documents))
+			for uri, doc := range s.documents {
+				documents[uri] = doc.Content
+			}
+			s.docsMu.RUnlock()
+			symbols := ComputeWorkspaceSymbols(documents, params.Query)
+			if symbols == nil {
+				symbols = []SymbolInformation{}
+			}
+			s.sendResponse(req.ID, symbols, nil)
 		}
 
 	case "textDocument/inlayHint":
