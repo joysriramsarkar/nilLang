@@ -469,9 +469,9 @@ func TestTypedRuntimeErrorsAreStable(t *testing.T) {
 			mustHave: []string{"TaskFaulted", "division by zero"},
 		},
 		{
-			name:     "undefined identifier at run time",
-			source:   `let f = task { return missingThing(); }; await f;`,
-			mustHave: []string{"TaskFaulted", "identifier not found"},
+			name:     "index assignment out of bounds at run time",
+			source:   `let a = [1]; let f = task { a[9] = 1; return 0; }; await f;`,
+			mustHave: []string{"TaskFaulted", "index 9 out of bounds"},
 		},
 		{
 			name:     "timeout is a cancellation, not a fault",

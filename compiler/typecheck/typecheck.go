@@ -1138,12 +1138,21 @@ func (c *Checker) inferExpression(expr ast.Expression) types.Type {
 		// does, not what a member is called.
 		return c.safeMemberAccess(e)
 
-	// Task bodies are deliberately not traversed here: the concurrency
-	// spec pins runtime faults for task bodies (§4.2 typed fault), so an
-	// undefined name or a non-callable call inside `task { }` must reach the
-	// scheduler and surface as TaskFaulted, not fail the gate. Checking
-	// bodies would move those errors from run time to compile time and
-	// break TestConcurrencySpecConformance and TestTypedRuntimeErrorsAreStable.
+	// A task body is checked like any other block. The concurrency spec used to
+	// pin runtime faults for undefined names inside `task { }`, which forced the
+	// checker to skip the body; that traded a compile-time error for a runtime
+	// one in every program. Genuine run-time failures (division by zero, a value
+	// that is not callable at run time) still surface as TaskFaulted.
+	case *ast.TaskExpression:
+		if e.Body != nil {
+			c.currentScope = NewScope(c.currentScope)
+			for _, nested := range e.Body.Statements {
+				c.checkStatement(nested)
+			}
+			c.currentScope = c.currentScope.parent
+		}
+		return types.Any
+
 	case *ast.AwaitExpression:
 		if e.Right != nil {
 			c.inferExpression(e.Right)

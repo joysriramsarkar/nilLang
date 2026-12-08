@@ -11,6 +11,10 @@ NilLang concurrency is built upon lightweight asynchronous tasks and structured 
 
 ### Core Constructs:
 - `task { ... }`: Spawns an asynchronous concurrent computation returning a `Future<T>`.
+  The body is type-checked like any other block, so an undefined name or a
+  statically non-callable call is a compile-time error. Faults that only exist at
+  run time (`1 / 0`, a call through an `Any` value) still reach the scheduler and
+  surface to `await` as `TaskFaulted`.
 - `await future`: Suspends the current execution frame until `future` resolves, yields its value, or propagates its failure.
 
 ---
