@@ -118,6 +118,19 @@ func (t *Task) SpawnWithScope(action func(ctx context.Context) (object.Object, e
 			return
 		}
 
+		// The scope does not exit while a task it created is still running.
+		// This is the join half of structured concurrency: a parent that
+		// returns without awaiting a child still observes that child's
+		// completion, and a fault in an unawaited child fails the parent.
+		if joinErr := child.JoinChildren(); joinErr != nil {
+			if errors.Is(joinErr, ErrTaskCancelled) || child.ctx.Err() != nil {
+				child.Cancel()
+			} else {
+				child.Fail(joinErr)
+			}
+			return
+		}
+
 		if child.ctx.Err() != nil {
 			child.Cancel()
 			return
@@ -130,6 +143,57 @@ func (t *Task) SpawnWithScope(action func(ctx context.Context) (object.Object, e
 	}()
 
 	return child
+}
+
+// Fulfill marks the task successful and completes its future.
+//
+// It is idempotent: a task that was already cancelled or faulted keeps that
+// terminal state. The VM uses it so every scope it creates has a settled
+// future, which is what makes a parent's JoinChildren able to wait on it.
+func (t *Task) Fulfill(value object.Object) {
+	t.mu.Lock()
+	if t.status == StatusFulfilled || t.status == StatusFaulted || t.status == StatusCancelled {
+		t.mu.Unlock()
+		return
+	}
+	t.status = StatusFulfilled
+	t.mu.Unlock()
+
+	t.future.Complete(value, nil)
+}
+
+// JoinChildren waits for every child task created by t to reach a terminal
+// state, and returns the first fault it finds.
+//
+// A cancelled child is recorded as a fallback rather than as the primary error:
+// when a sibling fault cancels the rest of the tree, the cancellation is a
+// consequence, and the cause is the fault.
+func (t *Task) JoinChildren() error {
+	t.mu.Lock()
+	children := append([]*Task(nil), t.children...)
+	t.mu.Unlock()
+
+	var firstFault error
+	var cancellation error
+	for _, child := range children {
+		_, err := child.future.Await()
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, ErrTaskCancelled) {
+			if cancellation == nil {
+				cancellation = err
+			}
+			continue
+		}
+		if firstFault == nil {
+			firstFault = err
+		}
+	}
+	if firstFault != nil {
+		return firstFault
+	}
+	return cancellation
 }
 
 // Cancel cancels this task and cascades the cancellation to all descendants.

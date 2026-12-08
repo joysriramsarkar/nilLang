@@ -163,19 +163,34 @@ func TestConcurrencySpecConformance(t *testing.T) {
 			Ref:      "§3.1.3 child join",
 			Rule:     "a scope does not exit until all child tasks have reached a terminal state",
 			Keywords: []string{"child-task join", "scope exit"},
-			Status:   rulePartial,
+			Status:   ruleImplemented,
 			Want: func(t *testing.T) {
-				// A parent that spawns a child and returns without awaiting it
-				// completes first. This is the remaining structured-concurrency
-				// gap: the child outlives the scope that created it.
-				got := evalValue(t, `
+				// The parent returns immediately after spawning a child that
+				// takes measurable time to set the flag. Awaiting the parent
+				// must imply the child finished, or the flag is still false.
+				const src = `
+					let done = false;
 					let parent = task {
-						let child = task { let i = 0; while (i < 10000000) { i = i + 1; } return i; };
+						let child = task {
+							let i = 0;
+							while (i < 2000000) { i = i + 1; }
+							done = true;
+							return i;
+						};
 						return "parent-done";
 					};
-					await parent;`)
-				if got != "parent-done" {
-					t.Logf("scope now joins its children (%q); update this row", got)
+					await parent;`
+				res := evalSource(t, src)
+				if !res.OK {
+					t.Fatalf("source rejected: %s", res.ErrSummary())
+				}
+				for label, out := range map[string]string{
+					"evaluator": mustEvaluatorEval(t, res.Program, "done"),
+					"VM":        mustVMEval(t, res.Program, "done"),
+				} {
+					if out != "true" {
+						t.Errorf("%s: the scope settled before its child; done=%s", label, out)
+					}
 				}
 			},
 		},
@@ -280,6 +295,29 @@ func TestConcurrencySpecConformance(t *testing.T) {
 	})
 }
 
+// TestUnawaitedChildFaultReachesParent is the failure side of the join rule.
+//
+// A parent that returns without awaiting a child still has to observe that
+// child's terminal state. If the child faulted, the parent must report the
+// fault rather than succeeding and leaving the failure unobserved.
+func TestUnawaitedChildFaultReachesParent(t *testing.T) {
+	const src = `
+		let parent = task {
+			let child = task { return 1 / 0; };
+			return "parent-done";
+		};
+		await parent;`
+
+	for engine, category := range map[string]object.ErrorCategory{
+		"evaluator": evaluatorErrorCategory(t, src),
+		"VM":        vmErrorCategory(t, src),
+	} {
+		if category != object.CategoryTaskFaulted {
+			t.Errorf("%s: category = %q, want TaskFaulted", engine, category)
+		}
+	}
+}
+
 // assertGapsArePublished ties the table to the machine-readable support status.
 //
 // The ecosystem's rule is that a feature is not supported without evidence, and
@@ -329,7 +367,7 @@ func assertGapsArePublished(t *testing.T, rules []specRule) {
 	}
 
 	if gaps == 0 {
-		t.Fatal("no concurrency gaps are recorded, which contradicts the spec")
+		t.Log("all documented concurrency clauses are implemented")
 	}
 	t.Logf("%d concurrency gaps are recorded and published", gaps)
 }

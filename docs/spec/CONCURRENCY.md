@@ -55,7 +55,7 @@ parent rather than being flattened to a generic cancellation.
 
 ## 3. Structured Concurrency Scope
 
-Tasks must not outlive the scope that created them. All concurrent tasks belong to a hierarchical parent scope (the join rule is not yet enforced at scope exit; see §4.2):
+Tasks must not outlive the scope that created them. All concurrent tasks belong to a hierarchical parent scope; a scope that finishes its own body waits for every child it spawned before it settles (§3.1.3):
 
 ```text
 Parent Task Scope
@@ -109,7 +109,8 @@ records the unimplemented ones rather than leaving them to be discovered.
 
 ### 4.2 Known gaps
 
-- **Child tasks are not joined at scope exit.** A parent that spawns a child and
-  returns without awaiting it reaches `Fulfilled` before the child does, so the
-  child can outlive the scope that created it. Explicit `cancel()`, the
-  parent-to-child cascade, and nested fault-cause preservation are implemented.
+- **Cancellation is cooperative.** A task body that never reaches a yield point
+  keeps running after its future reports `TaskCancelled`. The VM checks its
+  scope every 256 instructions; the evaluator has no interrupt point inside a
+  tight loop. Child join, explicit cancellation, the cascade and cause
+  preservation are implemented.

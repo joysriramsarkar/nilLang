@@ -1230,9 +1230,26 @@ func (vm *VM) Run() (err error) {
 					future.Complete(nil, fault)
 					return
 				}
+
+				// A scope waits for every task it spawned before it settles.
+				// The body may have returned without awaiting a child; that
+				// child still belongs to this scope, and its fault must reach
+				// the parent rather than being lost.
+				if joinErr := scope.JoinChildren(); joinErr != nil {
+					fault := asTaskFault(joinErr)
+					if errors.Is(joinErr, concurrency.ErrTaskCancelled) {
+						scope.Cancel()
+					} else {
+						scope.Fail(fault)
+					}
+					future.Complete(nil, fault)
+					return
+				}
+
 				if value == nil {
 					value = Null
 				}
+				scope.Fulfill(value)
 				future.Complete(value, nil)
 			}()
 

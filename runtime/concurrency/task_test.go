@@ -3,11 +3,39 @@ package concurrency
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/joysriramsarkar/nilLang/compiler/object"
 )
+
+func TestJoinChildrenWaitsAndReportsFault(t *testing.T) {
+	parent := NewTaskScope(nil)
+	ran := make(chan struct{})
+	parent.Spawn(func(ctx context.Context) (object.Object, error) {
+		close(ran)
+		return &object.Integer{Value: 1}, nil
+	})
+
+	if err := parent.JoinChildren(); err != nil {
+		t.Fatalf("JoinChildren: %v", err)
+	}
+	select {
+	case <-ran:
+	default:
+		t.Fatal("JoinChildren returned before the child ran")
+	}
+
+	faulting := NewTaskScope(nil)
+	faulting.Spawn(func(ctx context.Context) (object.Object, error) {
+		return nil, errors.New("boom")
+	})
+	err := faulting.JoinChildren()
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("JoinChildren lost the child's fault: %v", err)
+	}
+}
 
 func TestTaskNormalExecution(t *testing.T) {
 	root := NewTaskScope(nil)
