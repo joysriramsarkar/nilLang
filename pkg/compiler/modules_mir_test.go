@@ -1,0 +1,74 @@
+package compiler
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/joysriramsarkar/nilLang/compiler/ast"
+	"github.com/joysriramsarkar/nilLang/compiler/lexer"
+	"github.com/joysriramsarkar/nilLang/compiler/parser"
+	"github.com/joysriramsarkar/nilLang/compiler/vm"
+)
+
+func parseForMIR(t *testing.T, source string) *ast.Program {
+	t.Helper()
+	p := parser.New(lexer.New(source))
+	program := p.ParseProgram()
+	if len(p.Errors()) > 0 {
+		t.Fatalf("parse errors: %v", p.Errors())
+	}
+	return program
+}
+
+func TestMIRInlinesFileModuleAlias(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lib.nil"), []byte(`let add = fn(a, b) { return a + b; };`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	program := parseForMIR(t, `import "./lib.nil" as L; let result = L.add(2, 3);`)
+	bc, err := CompileViaMirInDir(program, dir)
+	if err != nil {
+		t.Fatalf("MIR module expansion failed: %v", err)
+	}
+
+	machine := vm.New(bc)
+	if err := machine.Run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	value, ok := machine.GlobalByName("result")
+	if !ok {
+		t.Fatal("program left no result global")
+	}
+	if value.Inspect() != "5" {
+		t.Fatalf("result = %s, want 5", value.Inspect())
+	}
+}
+
+func TestMIRRejectsCircularFileModules(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.nil"), []byte(`import "./b.nil" as B; let a = fn() { return B.b; };`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.nil"), []byte(`import "./a.nil" as A; let b = fn() { return A.a; };`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	program := parseForMIR(t, `import "./a.nil" as A; A.a();`)
+	_, err := CompileViaMirInDir(program, dir)
+	if err == nil || !strings.Contains(err.Error(), "circular") {
+		t.Fatalf("expected a circular dependency error, got %v", err)
+	}
+}
+
+func TestMIRRefusesNativeModuleImports(t *testing.T) {
+	program := parseForMIR(t, `import { ofMinor, format } from "money"; ofMinor(1);`)
+	_, err := CompileViaMirInDir(program, "")
+	if err == nil || !strings.Contains(err.Error(), "native module") {
+		t.Fatalf("expected native-module refusal, got %v", err)
+	}
+}
+
+// astProgram is gone; the helper returns the concrete AST type.

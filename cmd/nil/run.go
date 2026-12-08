@@ -275,7 +275,7 @@ func executeSource(source string, sourceDir string, useVM bool, granted []string
 		// of `L3.4`, and the gate is full conformance rather than a flag.
 		var bytecode *compiler.Bytecode
 		if useMir {
-			mirBytecode, err := pkgcompiler.CompileViaMir(program)
+			mirBytecode, err := pkgcompiler.CompileViaMirInDir(program, sourceDir)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "❌ MIR কম্পাইলেশন ত্রুটি: %s\n", err)
 				os.Exit(1)

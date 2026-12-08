@@ -85,27 +85,29 @@ func (p *Pipeline) WithBackend(backend Backend) *Pipeline {
 // --backend=mir` bypasses the pipeline entirely because it already holds a
 // checked program.
 func CompileViaMir(program *ast.Program) (*compiler.Bytecode, error) {
+	return CompileViaMirInDir(program, "")
+}
+
+// CompileViaMirInDir is CompileViaMir with the importing file's directory, so
+// file-module imports can be expanded before HIR lowering.
+func CompileViaMirInDir(program *ast.Program, sourceDir string) (*compiler.Bytecode, error) {
+	if sourceDir != "" {
+		inlined, err := inlineFileModules(program, sourceDir)
+		if err != nil {
+			return nil, fmt.Errorf("MIR module expansion failed: %w", err)
+		}
+		program = inlined
+	}
+	if programHasNativeImports(program) {
+		return nil, fmt.Errorf("MIR backend does not support native module imports")
+	}
+
 	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(program))
 	mirProg := mir.NewLowerer().LowerHIR(optimized)
 	if len(mirProg.Unsupported) > 0 {
 		return nil, fmt.Errorf("MIR backend does not support: %s", strings.Join(mirProg.Unsupported, "; "))
 	}
 	return mir.NewBytecodeEmitter(nil).EmitProgram(mirProg)
-}
-
-// programHasImports reports whether the program imports another module. Imported
-// bodies are resolved by the AST compiler's module loader; MIR has no equivalent
-// yet, so auto mode leaves those programs on the AST path.
-func programHasImports(program *ast.Program) bool {
-	if program == nil {
-		return false
-	}
-	for _, stmt := range program.Statements {
-		if _, ok := stmt.(*ast.ImportStatement); ok {
-			return true
-		}
-	}
-	return false
 }
 
 // CompileFile reads and compiles a .nil file
@@ -276,26 +278,22 @@ func (p *Pipeline) Compile() error {
 	// of `L3.4`, and the honest gate is conformance over the full suite, not a
 	// flag.
 	if p.backend == BackendMir || p.backend == BackendAuto {
-		if p.backend == BackendAuto && programHasImports(res.Lowered) {
-			p.warnings = append(p.warnings,
-				"canonical IR path does not yet lower module imports, using AST backend")
-		} else {
-			bc, err := CompileViaMir(res.Lowered)
-			if err == nil {
-				p.bytecode = bc
-				return nil
-			}
-			if p.backend == BackendMir {
-				// The gate passed, so a backend failure is an internal fault,
-				// not a user error: code it as one.
-				return fmt.Errorf("[E0000] MIR bytecode compilation failed: %w", err)
-			}
-			// Auto keeps the language runnable while MIR is still being completed
-			// for modules. The fallback is recorded, so a build that used the AST
-			// path says so instead of pretending the canonical path handled it.
-			p.warnings = append(p.warnings,
-				fmt.Sprintf("canonical IR path declined this program, using AST backend: %v", err))
+		sourceDir := filepath.Dir(p.filename)
+		bc, err := CompileViaMirInDir(res.Lowered, sourceDir)
+		if err == nil {
+			p.bytecode = bc
+			return nil
 		}
+		if p.backend == BackendMir {
+			// The gate passed, so a backend failure is an internal fault,
+			// not a user error: code it as one.
+			return fmt.Errorf("[E0000] MIR bytecode compilation failed: %w", err)
+		}
+		// Auto keeps the language runnable while MIR is still being completed
+		// for native modules. The fallback is recorded, so a build that used the
+		// AST path says so instead of pretending the canonical path handled it.
+		p.warnings = append(p.warnings,
+			fmt.Sprintf("canonical IR path declined this program, using AST backend: %v", err))
 	}
 
 	program := res.Lowered
