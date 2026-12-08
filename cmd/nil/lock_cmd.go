@@ -33,8 +33,13 @@ func cmdLock() {
 		fmt.Fprintf(os.Stderr, "❌ প্যাকেজ ডাটাবেস লোড করতে ব্যর্থ: %v\n", err)
 		os.Exit(1)
 	}
+	registry, err := nilpkg.NewRegistry(pkgCfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ রেজিস্ট্রি ইনডেক্স লোড করতে ব্যর্থ: %v\n", err)
+		os.Exit(1)
+	}
 
-	lf, err := lockFromDependencies(cfg.Dependencies, db.Get)
+	lf, err := lockFromDependencies(cfg.Dependencies, nilpkg.CompositeLookup(db, registry))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
 		os.Exit(1)

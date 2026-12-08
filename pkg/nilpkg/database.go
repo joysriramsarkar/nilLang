@@ -19,6 +19,7 @@ type InstalledPackage struct {
 	UpdatedAt    time.Time         `json:"updated_at"`
 	Size         int64             `json:"size_bytes"`
 	Checksum     string            `json:"checksum"`
+	Source       string            `json:"source,omitempty"`
 	Dependencies map[string]string `json:"dependencies,omitempty"`
 	Targets      []string          `json:"targets,omitempty"`
 	EntryPoint   string            `json:"entry_point"`

@@ -10,16 +10,19 @@ import (
 
 // RegistryPackage represents a package in the registry
 type RegistryPackage struct {
-	Name        string    `json:"name"`
-	Version     string    `json:"version"`
-	Description string    `json:"description"`
-	Author      string    `json:"author"`
-	DownloadURL string    `json:"download_url"`
-	Checksum    string    `json:"checksum"`
-	Size        int64     `json:"size_bytes"`
-	Targets     []string  `json:"targets"`
-	PublishedAt time.Time `json:"published_at"`
-	Downloads   int64     `json:"downloads"`
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Description string   `json:"description"`
+	Author      string   `json:"author"`
+	DownloadURL string   `json:"download_url"`
+	Checksum    string   `json:"checksum"`
+	Size        int64    `json:"size_bytes"`
+	Targets     []string `json:"targets"`
+	// Dependencies lets a lockfile resolved from the registry carry the same
+	// transitive edges an installed package does.
+	Dependencies map[string]string `json:"dependencies,omitempty"`
+	PublishedAt  time.Time         `json:"published_at"`
+	Downloads    int64             `json:"downloads"`
 }
 
 // Registry manages the package registry
@@ -109,6 +112,31 @@ func (r *Registry) List() []*RegistryPackage {
 		result = append(result, pkg)
 	}
 	return result
+}
+
+// CompositeLookup resolves a package from the installed database first and the
+// registry index second. Lock generation uses it so a dependency can be pinned
+// from a published package without installing it first.
+func CompositeLookup(db *Database, reg *Registry) LookupPackage {
+	return func(name string) (*InstalledPackage, error) {
+		if db != nil {
+			if pkg, err := db.Get(name); err == nil {
+				return pkg, nil
+			}
+		}
+		if reg != nil {
+			if pkg, err := reg.Get(name); err == nil {
+				return &InstalledPackage{
+					Name:         pkg.Name,
+					Version:      pkg.Version,
+					Checksum:     pkg.Checksum,
+					Source:       pkg.DownloadURL,
+					Dependencies: pkg.Dependencies,
+				}, nil
+			}
+		}
+		return nil, nil
+	}
 }
 
 func matchesQuery(pkg *RegistryPackage, query string) bool {

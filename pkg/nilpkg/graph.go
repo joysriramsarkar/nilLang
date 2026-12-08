@@ -65,6 +65,9 @@ func ResolveGraph(roots map[string]string, lookup LookupPackage) (*ResolvedGraph
 			Checksum:     pkg.Checksum,
 			Dependencies: copyDependencies(pkg.Dependencies),
 		}
+		if pkg.Source != "" {
+			locked.Source = pkg.Source
+		}
 		if locked.Name == "" {
 			locked.Name = name
 		}

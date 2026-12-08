@@ -9,11 +9,11 @@
 
 Import parsing, evaluator module loading, cache-based single initialization,
 cycle rejection, and `export`/`private` visibility are implemented, with
-visibility enforced by both backends. Lockfile generation from installed
-packages (`nil lock`), transitive closure resolution and drift refusal
-(`nil build --frozen`) are implemented; resolving versions against the remote
-registry, `import { x as y }` renaming, and concurrent initialization are
-planned. Sections
+visibility enforced by both backends. Lockfile generation (`nil lock`) resolves
+the transitive closure from installed packages first and the local registry
+index second; `nil build --frozen` refuses drift. Fetching and verifying a
+package from a remote registry at install time, `import { x as y }` renaming,
+and concurrent initialization are planned. Sections
 describing those behaviors are target contracts until their module tests are
 enabled.
 
