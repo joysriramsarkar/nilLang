@@ -81,6 +81,25 @@ func installFromRegistry(cfg *nilpkg.Config, db *nilpkg.Database, installer *nil
 
 	pkg, err := registry.Get(name)
 	if err != nil {
+		// The local index is a cache; the registry API is authoritative. Try
+		// the remote record before reporting the package missing.
+		if base := firstRepository(cfg); base != "" {
+			if remotePkg, remoteErr := nilpkg.NewRemoteRegistry(base).Lookup(name); remoteErr == nil {
+				pkg = &nilpkg.RegistryPackage{
+					Name:         remotePkg.Name,
+					Version:      remotePkg.Version,
+					Description:  remotePkg.Description,
+					Author:       remotePkg.Author,
+					DownloadURL:  remotePkg.Source,
+					Checksum:     remotePkg.Checksum,
+					Size:         remotePkg.Size,
+					Dependencies: remotePkg.Dependencies,
+				}
+				err = nil
+			}
+		}
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ প্যাকেজ পাওয়া যায়নি: %s\n", name)
 		fmt.Println("   নিশ্চিত করুন প্যাকেজ নাম সঠিক এবং রেজিস্ট্রি আপডেট আছে")
 		os.Exit(1)
@@ -195,6 +214,19 @@ func installFromRegistry(cfg *nilpkg.Config, db *nilpkg.Database, installer *nil
 // the first configured http(s) repository; anything else (file://, bare
 // paths, other schemes) is refused so a malicious index entry cannot steer
 // the client at the local filesystem.
+// firstRepository returns the first configured HTTP(S) registry base.
+func firstRepository(cfg *nilpkg.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	for _, repo := range cfg.Repositories {
+		if strings.HasPrefix(repo, "https://") || strings.HasPrefix(repo, "http://") {
+			return strings.TrimSuffix(repo, "/")
+		}
+	}
+	return ""
+}
+
 func resolveDownloadURL(cfg *nilpkg.Config, raw string) string {
 	if strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://") {
 		return raw

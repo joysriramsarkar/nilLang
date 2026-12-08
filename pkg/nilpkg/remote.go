@@ -44,8 +44,11 @@ func (r *RemoteRegistry) Lookup(name string) (*InstalledPackage, error) {
 	var pkg struct {
 		Name         string            `json:"name"`
 		Version      string            `json:"version"`
+		Description  string            `json:"description"`
+		Author       string            `json:"author"`
 		Checksum     string            `json:"checksum"`
 		DownloadURL  string            `json:"download_url"`
+		Size         int64             `json:"size_bytes"`
 		Dependencies map[string]string `json:"dependencies"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&pkg); err != nil {
@@ -60,6 +63,9 @@ func (r *RemoteRegistry) Lookup(name string) (*InstalledPackage, error) {
 		Version:      pkg.Version,
 		Checksum:     pkg.Checksum,
 		Source:       r.absolute(pkg.DownloadURL),
+		Description:  pkg.Description,
+		Author:       pkg.Author,
+		Size:         pkg.Size,
 		Dependencies: pkg.Dependencies,
 	}, nil
 }
