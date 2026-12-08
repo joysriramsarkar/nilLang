@@ -203,29 +203,31 @@ func TestGenericSyntaxErrors(t *testing.T) {
 	}
 }
 
-// TestGenericBoundaryIsWhereItIs documents the limit, so it cannot drift.
+// TestGenericUnboundParameterIsNotConcrete pins the boundary, so it cannot
+// drift back into a silent claim.
 //
 // A type parameter that appears in no parameter cannot be pinned down by any
-// argument, so it stays `Any` and the call is accepted for every instantiation.
-// `empty()` returning `Array<Any>` is what makes `let xs: Array<Int> = empty()`
-// compile — which is wrong, and is asserted here rather than left to be
-// discovered. A suite that only checked what works would let the boundary move
-// without anyone noticing.
-func TestGenericBoundaryIsWhereItIs(t *testing.T) {
+// argument. `empty()` therefore returns `Array<T>` with `T` unbound; storing
+// that in `Array<Int>` is refused rather than accepted as `Array<Any>`. An
+// unannotated `let xs = empty()` is still allowed — the checker is honest that
+// it does not know the element type — but it cannot be used as a concrete one.
+func TestGenericUnboundParameterIsNotConcrete(t *testing.T) {
 	res := evalSource(t, `fn empty<T>() -> Array<T> { return []; }
 		let xs: Array<Int> = empty();
 		let result = len(xs);`)
-	if !res.OK {
-		// Rejecting it would also be defensible; what is not defensible is the
-		// answer depending on which day the checker was run.
-		t.Fatalf("the boundary moved: %s", res.ErrSummary())
+	if res.OK {
+		t.Fatalf("unbound T was accepted as Int:\n%s", res.ErrSummary())
 	}
-	for label, out := range map[string]string{
-		"evaluator": mustEvaluatorEval(t, res.Program, "result"),
-		"VM":        mustVMEval(t, res.Program, "result"),
-	} {
-		if out != "0" {
-			t.Errorf("%s produced %q, want %q", label, out, "0")
-		}
+	if !strings.Contains(res.ErrSummary(), "Array") {
+		t.Fatalf("expected an Array element-type diagnostic, got:\n%s", res.ErrSummary())
+	}
+
+	// The function body itself is correct: `[]` satisfies `Array<T>` because a
+	// literal element type is not a claim about a concrete caller.
+	ok := evalSource(t, `fn empty<T>() -> Array<T> { return []; }
+		let xs = empty();
+		let result = len(xs);`)
+	if !ok.OK {
+		t.Fatalf("the generic function or its unannotated call was rejected: %s", ok.ErrSummary())
 	}
 }

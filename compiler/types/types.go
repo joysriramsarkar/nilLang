@@ -503,6 +503,26 @@ func canonicalGenericBase(base string) string {
 	}
 }
 
+// CanonicalGenericBase exposes the spelling-normalisation used by the checker
+// and by consumers that need to ask "is this an Array/Hash?" without depending
+// on which of the aliases the source wrote.
+func CanonicalGenericBase(base string) string { return canonicalGenericBase(base) }
+
+// isMutableCollection reports whether a generic base names storage that can be
+// written through an alias.
+//
+// `Array<T>` and `Hash<K, V>` are mutable: a caller holding one can assign into
+// it. `Optional<T>`, `Result<T, E>`, `Future<T>` and `Channel<T>` are not
+// writable in the same way, so the covariance rule below is safe for them.
+func isMutableCollection(base string) bool {
+	switch canonicalGenericBase(base) {
+	case "Array", "Hash":
+		return true
+	default:
+		return false
+	}
+}
+
 func (g *GenericType) Equals(other Type) bool {
 	o, ok := other.(*GenericType)
 	if !ok || canonicalGenericBase(g.Base) != canonicalGenericBase(o.Base) || len(g.Parameters) != len(o.Parameters) {
@@ -533,19 +553,26 @@ func (g *GenericType) AssignableTo(target Type) bool {
 		return false
 	}
 	for i := range g.Parameters {
-		// An `Any` parameter in *either* position does not block the assignment.
+		// A mutable collection is not covariant in its element type.
 		//
-		// The target side already had this: an array literal of mixed elements is
-		// `Array<Any>` and must be usable where `Array<Int>` is wanted. The source
-		// side is the same situation reached from the other direction —
-		// `Ok(5)` is `Result<Int, Any>` because a checker that has not read every
-		// `Err` in a program cannot know the error type, and refusing to store it
-		// in a `Result<Int, String>` would make `Ok` unusable with any annotated
-		// Result.
+		// `Array<Int>` must not be usable as `Array<Any>`: after that assignment
+		// both names refer to the same backing storage, and a write through the
+		// `Array<Any>` name can put a String into an array every other holder
+		// still believes is `Array<Int>`. There is no read-only view in the
+		// language yet, so the safe rule is the narrow one below.
 		//
-		// What it costs is that a genuinely `Any`-typed container can be stored as
-		// a specific one without complaint. That is the price of inference, and it
-		// is the same price the language already pays in the other direction.
+		// The other direction (`Array<Any>` to `Array<T>`) stays permissive
+		// because it is how array and Result literals are inferred: an empty or
+		// mixed literal is `Array<Any>` and has to be usable where a concrete
+		// element type is declared. That direction is a known limit, documented
+		// in TYPE_SYSTEM.md; it cannot be used to corrupt a concrete collection
+		// because no concrete collection is being aliased.
+		if isMutableCollection(g.Base) &&
+			!g.Parameters[i].Equals(Any) && o.Parameters[i].Equals(Any) {
+			return false
+		}
+		// An `Any` parameter in *either* position does not otherwise block the
+		// assignment.
 		if o.Parameters[i].Equals(Any) || g.Parameters[i].Equals(Any) {
 			continue
 		}
@@ -985,9 +1012,12 @@ func splitGenericArgs(s string) []string {
 // its inferences *before* asking about assignability, so by the time this method
 // is reached in a meaningful case the variable has been replaced.
 //
-// Where it has not — a body that uses `T` without a call site to bind it — the
-// permissive answer is right, because the alternative is rejecting a correct
-// function body on the grounds that the caller has not been read yet.
+// Where it has not — a body that uses `T` without a call site to bind it, or a
+// generic function value passed as an argument — the permissive answer is right,
+// because the alternative is rejecting a correct function body on the grounds
+// that the caller has not been read yet. Mutable collections are the exception
+// the checker enforces at the assignment site (see unresolvedCollectionElement),
+// not here.
 type TypeVar struct {
 	Name string
 }
@@ -1020,18 +1050,10 @@ func (t *TypeVar) AssignableTo(target Type) bool {
 	if t.Equals(target) {
 		return true
 	}
-	// Anything else is accepted, because nothing is decided until a call site
-	// binds the variable.
-	//
-	// That sounds like the hole it is, and it is — but the checker instantiates
-	// the signature *before* asking, so this answer is only reached for a variable
-	// a call site could not work out. Refusing here would reject the correct
-	// function it appears in, on the grounds that its caller has not been read.
-	//
-	// What it does cost is that `first(5)` against `fn first<T>(items: Array<T>)`
-	// is caught by the *structural* mismatch — an integer is not an array — and
-	// not by this method. The cases worth catching are caught; the ones that are
-	// not are cases where the variable was never pinned down at all.
+	// Anything else is accepted at this layer, because nothing is decided until
+	// a call site binds the variable. The unsound case that matters — an
+	// unbound `T` used as a concrete mutable collection element — is refused by
+	// the checker's assignment path, where the written expression is available.
 	return true
 }
 

@@ -594,15 +594,19 @@ func (c *Checker) checkStatement(stmt ast.Statement) {
 		c.checkEntityStatement(s)
 
 	case *ast.IndexAssignStatement:
+		container := types.Type(types.Any)
 		if s.Left != nil {
-			_ = c.inferExpression(s.Left)
+			container = c.inferExpression(s.Left)
 		}
+		index := types.Type(types.Any)
 		if s.Index != nil {
-			_ = c.inferExpression(s.Index)
+			index = c.inferExpression(s.Index)
 		}
+		value := types.Type(types.Any)
 		if s.Value != nil {
-			_ = c.inferExpression(s.Value)
+			value = c.inferExpression(s.Value)
 		}
+		c.checkIndexAssign(s, container, index, value)
 
 	case *ast.StyleStatement:
 		// Style statements are declarative blocks; no inner expressions
@@ -1114,13 +1118,7 @@ func (c *Checker) inferExpression(expr ast.Expression) types.Type {
 		return c.inferHashLiteral(e)
 
 	case *ast.IndexExpression:
-		if e.Left != nil {
-			c.inferExpression(e.Left)
-		}
-		if e.Index != nil {
-			c.inferExpression(e.Index)
-		}
-		return types.Any
+		return c.inferIndexExpression(e)
 
 	case *ast.DotExpression:
 		// A member chain resolves through the receiver's declared type. It used

@@ -222,10 +222,49 @@ func (c *Checker) checkAssignable(value ast.Expression, actual, declared types.T
 		return true
 	}
 	if actual.AssignableTo(declared) {
+		// An unbound type variable is not a concrete element type. This is the
+		// `fn empty<T>() -> Array<T>` case: no argument pins T down, so the
+		// call's `Array<T>` must not be stored as `Array<Int>`. The rule is
+		// limited to mutable collections; a generic function value such as
+		// `fn id<T>(x: T) -> T` passed where `fn(Int) -> Int` is wanted is a
+		// different, sound use of the same permissive TypeVar answer.
+		if !unresolvedCollectionElement(actual, declared) {
+			return true
+		}
+	}
+	if collectionLiteralAssignable(value, actual, declared) {
 		return true
 	}
 	c.report("E0101", message, line, col)
 	return false
+}
+
+// unresolvedCollectionElement reports that a value's element type is still an
+// unbound type variable while the declared type names a concrete one.
+//
+// `Array<T>` is assignable to `Array<Any>` and a bare `T` satisfies `T`, but a
+// call site that bound nothing cannot claim the element is `Int`. The check is
+// deliberately collection-only: function types and generic bodies legitimately
+// pass unresolved variables around.
+func unresolvedCollectionElement(actual, declared types.Type) bool {
+	ag, ok := actual.(*types.GenericType)
+	if !ok || !types.HasTypeVar(ag) || !isMutableCollectionBase(ag.Base) {
+		return false
+	}
+	dg, ok := declared.(*types.GenericType)
+	if !ok || types.HasTypeVar(dg) || !isMutableCollectionBase(dg.Base) {
+		return false
+	}
+	return types.CanonicalGenericBase(ag.Base) == types.CanonicalGenericBase(dg.Base)
+}
+
+func isMutableCollectionBase(base string) bool {
+	switch types.CanonicalGenericBase(base) {
+	case "Array", "Hash":
+		return true
+	default:
+		return false
+	}
 }
 
 // argLine is the position an argument argument's diagnostic should point at,

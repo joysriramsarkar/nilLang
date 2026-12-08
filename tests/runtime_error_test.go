@@ -33,7 +33,6 @@ func TestBothEnginesReportTheSameErrorCategory(t *testing.T) {
 		// TestTypeCheckerCatchesWhatTheRuntimeWould.
 		{"index assignment out of bounds", `let a = [1]; a[9] = 1;`, object.CategoryIndexOutOfBounds},
 		{"property access on an integer", `let x = 5; x.field;`, object.CategoryTypeError},
-		{"index assignment on an integer", `let a = 1; a[0] = 1;`, object.CategoryTypeError},
 		{"array as a hash key", `{[1, 2]: 3};`, object.CategoryTypeError},
 		{"null operand in arithmetic", `let x = null; x + 1;`, object.CategoryTypeError},
 	}
@@ -71,6 +70,7 @@ func TestTypeCheckerCatchesWhatTheRuntimeWould(t *testing.T) {
 		{"type mismatch on init", `let x: Int = "text";`, "E0101"},
 		{"undefined identifier", `let x = missing;`, "E0102"},
 		{"mutating a const", `const c = 1; c = 2;`, "E0104"},
+		{"index assignment on a non-collection", `let a = 1; a[0] = 1;`, "E0101"},
 	}
 
 	for _, tc := range cases {

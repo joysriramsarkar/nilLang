@@ -9,7 +9,7 @@ package typecheck
 //     host FFI (`native`), host UI (`emit`), tensor builtins (no Tensor type
 //     exists yet), unannotated function returns.
 //  3. Unresolved inference — the checker honestly has nothing to go on: empty
-//     or heterogeneous literals, index expressions, unknown members.
+//     or heterogeneous literals, unknown members.
 //
 // A new `Any` that fits none of these is a regression: extend this table, do
 // not let it slide. Tensor builtins stay `Any` until a Tensor type exists;
@@ -178,14 +178,14 @@ func TestPermittedAnyOrigins(t *testing.T) {
 		}
 	})
 
-	t.Run("index expression is untyped", func(t *testing.T) {
+	t.Run("index expression keeps the element type", func(t *testing.T) {
 		const src = `let a = [1, 2]; let probe = a[0];`
 		c, ok := checkSource(t, src)
 		if !ok {
 			t.Fatalf("valid source rejected: %v", c.Diagnostics)
 		}
-		if got := probeVar(t, c, src); !got.Equals(types.Any) {
-			t.Fatalf("got %s, want Any", got.String())
+		if got := probeVar(t, c, src); !got.Equals(types.Int) {
+			t.Fatalf("got %s, want Int", got.String())
 		}
 	})
 

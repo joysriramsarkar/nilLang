@@ -77,7 +77,10 @@ An ordered, homogeneous sequence of elements:
 let numbers: Array<Int> = [1, 2, 3];
 ```
 - Inferred as `Array<T>` where `T` is the common supertype of all elements.
-- Empty array literal `[]` without annotation requires explicit type parameter (`let empty: Array<String> = [];`).
+- Empty array literal `[]` without annotation requires explicit type parameter (`let empty: Array<String> = []`).
+- `numbers[i]` has type `T`; the index must be an integer, and `numbers[i] = v`
+  checks `v` against `T`. A `String` index on `Hash<String, V>` likewise reads as
+  `V` and is checked against the declared key type.
 
 ### 4.2 Hashes (`Hash<K, V>`)
 An associative map of keys to values:
@@ -148,7 +151,17 @@ A type `S` is assignable to `T` (written `S <: T`) if and only if:
 2. **Top Type**: `T` is `Any`.
 3. **Optional Wrapping**: `T` is `?U` and `S` is assignable to `U`, or `S` is `Null`.
 4. **Union Inclusion**: `T` is `Union(T_1 | ... | T_n)` and `S` is assignable to at least one `T_i`.
-5. **Generic Covariance**: `Array<S> <: Array<T>` if and only if `S <: T` (immutable read contexts).
+5. **Mutable Collection Invariance**: for `Array<T>` and `Hash<K, V>` a concrete
+   element type is *not* assignable to an `Any` parameter in the target. Aliasing
+   `Array<Int>` as `Array<Any>` would let a write through the wider name put a
+   `String` into storage every other holder believes is `Array<Int>`; there is no
+   read-only view yet, so the write is refused at the assignment. A literal has no
+   separate identity to alias, so `let xs: Array<Any> = [1, 2]` remains accepted.
+   `Array<Any>` to `Array<T>` remains accepted: it is the direction an empty or
+   mixed literal is inferred in, and it cannot alias concrete storage because no
+   concrete collection is being widened. That is the inference boundary described
+   in §6. Other generics (`Result`, `Optional`, `Future`, `Channel`) are not
+   written through and keep the `Any` wildcard.
 6. **Function Subtyping (Contravariant Parameters, Covariant Return)**:
    `fn(P_s) -> R_s <: fn(P_t) -> R_t` if `P_t <: P_s` and `R_s <: R_t`.
 
@@ -339,13 +352,17 @@ optional, and a union. It does not descend into a function type's parameter list
 and it does not reason about the body.
 
 The consequence is that a variable appearing in no parameter cannot be pinned
-down, so it becomes `Any`:
+down. It stays a type variable, and a type variable is not a concrete type: an
+unannotated binding is allowed, but claiming the concrete element type is not.
 
 ```nil
 fn empty<T>() -> Array<T> { return []; }
-let xs: Array<Int> = empty();   // accepted — the limitation, asserted in
-                                // TestGenericBoundaryIsWhereItIs
+let xs = empty();                 // allowed — the element type is unknown
+let ys: Array<Int> = empty();     // refused — T is not Int
 ```
+
+`TestGenericUnboundParameterIsNotConcrete` pins both halves; the refusal is what
+keeps `Array<T>` from being a way to smuggle `Any` into a conformance claim.
 
 A suite that only checked what works would let that boundary move unnoticed, so
 the test above pins it. Narrowing it needs the return type to be inferred from the
