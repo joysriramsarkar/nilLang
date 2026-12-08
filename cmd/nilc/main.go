@@ -3,12 +3,15 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/joysriramsarkar/nilLang/compiler/capability"
 	"github.com/joysriramsarkar/nilLang/compiler/compiler"
 	"github.com/joysriramsarkar/nilLang/compiler/diagnostics"
 	"github.com/joysriramsarkar/nilLang/compiler/frontend"
 	"github.com/joysriramsarkar/nilLang/compiler/vm"
+	"github.com/joysriramsarkar/nilLang/pkg/config"
 )
 
 func main() {
@@ -36,8 +39,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Like `nil run`, a file inherits the capabilities of the nearest nil.json.
+	// A standalone file with no manifest gets none: nilc runs bytecode, so it is
+	// an execution path, and an execution path that silently grants everything
+	// would undo the runner's enforcement.
+	granted := declaredCapabilitiesFor(filename)
+
 	// Compile
-	bytecode, err := compileSource(string(source))
+	bytecode, err := compileSource(string(source), granted)
 	if err != nil {
 		fmt.Printf("কম্পাইলেশন এরর: %s\n", err)
 		os.Exit(1)
@@ -51,16 +60,30 @@ func main() {
 
 	// Execute
 	fmt.Println("\n--- এক্সিকিউশন শুরু ---")
-	machine := vm.New(bytecode)
-	err = machine.Run()
-	if err != nil {
-		fmt.Printf("রানটাইম এরর: %s\n", err)
+	machine := newMachine(bytecode, granted)
+	if err := machine.Run(); err != nil {
+		if denied, isDenied := capability.AsDenied(err); isDenied {
+			fmt.Printf("❌ %s: %s\n", denied.DiagnosticCode(), denied.Error())
+			fmt.Printf("   = help: %s\n", denied.Suggestion())
+		} else {
+			fmt.Printf("রানটাইম এরর: %s\n", err)
+		}
 		os.Exit(1)
 	}
 }
 
-func compileSource(source string) (*compiler.Bytecode, error) {
-	res := frontend.Check(source, frontend.Options{})
+// newMachine installs the manifest's grants before execution.
+//
+// The VM treats a nil checker as "allow every native operation", which is
+// exactly the wrong default for a tool that runs code from disk.
+func newMachine(bytecode *compiler.Bytecode, granted []string) *vm.VM {
+	machine := vm.New(bytecode)
+	machine.CapabilityChecker = capability.GrantChecker(granted)
+	return machine
+}
+
+func compileSource(source string, capabilities []string) (*compiler.Bytecode, error) {
+	res := frontend.Check(source, frontend.Options{Capabilities: capabilities})
 	if len(res.ParseErrors) != 0 {
 		return nil, fmt.Errorf("parser errors:\n%s", strings.Join(res.ParseErrors, "\n"))
 	}
@@ -82,8 +105,31 @@ func compileSource(source string) (*compiler.Bytecode, error) {
 	return comp.Bytecode(), nil
 }
 
+// declaredCapabilitiesFor finds the nearest nil.json at or above a file and
+// returns its declared capabilities, mirroring cmd/nil's lookup.
+func declaredCapabilitiesFor(filePath string) []string {
+	abs, err := filepath.Abs(filePath)
+	if err != nil {
+		abs = filePath
+	}
+
+	dir := filepath.Dir(abs)
+	for {
+		cfg, cfgErr := config.LoadConfig(dir)
+		if cfgErr == nil && cfg != nil && len(cfg.Capabilities) > 0 {
+			return cfg.Capabilities
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+}
+
 func printUsage() {
 	fmt.Println("nilc v0.1.0 - Dedicated Nilang Bytecode Compiler & Disassembler")
 	fmt.Println("ব্যবহার: nilc <file.nil>")
+	fmt.Println("Capabilities come from the nearest nil.json; without one, gated native calls are denied.")
 	fmt.Println("উদাহরণ: nilc examples/hello-onuron/src/main.nil")
 }
