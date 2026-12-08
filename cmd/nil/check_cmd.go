@@ -254,7 +254,7 @@ func cmdVerify() {
 		Author:      "AI Developer",
 		Status:      ai.StatusExperimental,
 		SourceCode:  "",
-		Tests:       "test { assert(true) }",
+		Tests:       `assert(true);`,
 		Permissions: []string{"Network"},
 	}
 

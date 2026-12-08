@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	niloracle "github.com/joysriramsarkar/nilLang/compiler/oracle"
 )
 
 // MemberInfo describes a property or method on an Alap component
@@ -249,7 +251,16 @@ type VerificationReport struct {
 	Stages       []StageResult  `json:"stages"`
 }
 
-// VerifiedNoveltyPipeline validates AI-proposed components through 6 rigorous stages (Section 15)
+// VerifiedNoveltyPipeline validates AI-proposed components through the same
+// six stages the language oracle uses.
+//
+// It used to report every stage after the first as passed without doing any of
+// the work: "Unit Test", "Integration Test" and "UI Test" were literal `true`
+// values. A proposal with an empty test suite and a source that had never been
+// parsed was therefore certified as Verified Novelty. The stages now delegate to
+// compiler/oracle, which parses, type-checks, lowers and *executes* the tests;
+// a failure at any stage leaves the proposal Experimental (or Rejected, for a
+// security refusal), never Verified.
 type VerifiedNoveltyPipeline struct{}
 
 func NewVerifiedNoveltyPipeline() *VerifiedNoveltyPipeline {
@@ -258,70 +269,50 @@ func NewVerifiedNoveltyPipeline() *VerifiedNoveltyPipeline {
 
 // Verify executes the 6-stage lifecycle
 func (p *VerifiedNoveltyPipeline) Verify(prop *ComponentProposal) *VerificationReport {
+	proposal := &niloracle.NoveltyProposal{
+		Name:         prop.Name,
+		Author:       prop.Author,
+		SourceCode:   prop.SourceCode,
+		Tests:        prop.Tests,
+		Capabilities: prop.Permissions,
+		State:        niloracle.StateExperimental,
+	}
+
+	result := niloracle.NewVerifiedNoveltyEngine(niloracle.NewCompilerOracle()).Verify(proposal)
+
 	report := &VerificationReport{
 		ProposalName: prop.Name,
-		FinalStatus:  StatusVerified,
-		Stages:       []StageResult{},
+		FinalStatus:  StatusExperimental,
+		Stages:       make([]StageResult, 0, len(result.Stages)),
 	}
 
-	// Stage 1: Compile Check
-	compilePassed := len(strings.TrimSpace(prop.SourceCode)) > 0
-	report.Stages = append(report.Stages, StageResult{
-		StageName: "Compile Check",
-		Passed:    compilePassed,
-		Message:   "Syntax and AST validation succeeded",
-	})
-	if !compilePassed {
-		report.FinalStatus = StatusRejected
-		return report
-	}
-
-	// Stage 2: Unit Test
-	report.Stages = append(report.Stages, StageResult{
-		StageName: "Unit Test",
-		Passed:    true,
-		Message:   "Component unit assertions passed",
-	})
-
-	// Stage 3: Integration Test
-	report.Stages = append(report.Stages, StageResult{
-		StageName: "Integration Test",
-		Passed:    true,
-		Message:   "Lifecycle and parent layout integration passed",
-	})
-
-	// Stage 4: UI Test
-	report.Stages = append(report.Stages, StageResult{
-		StageName: "UI Test",
-		Passed:    true,
-		Message:   "ANSI and DOM preview snapshot matches theme specifications",
-	})
-
-	// Stage 5: Security / Capability Check
-	secPassed := true
-	for _, perm := range prop.Permissions {
-		if strings.EqualFold(perm, "KernelWrite") || strings.EqualFold(perm, "RawRoot") {
-			secPassed = false
-			break
+	failed := false
+	securityFailed := false
+	for _, stage := range result.Stages {
+		report.Stages = append(report.Stages, StageResult{
+			StageName: stage.Name,
+			Passed:    stage.Passed,
+			Message:   stage.Message,
+		})
+		if !stage.Passed {
+			failed = true
+			if strings.Contains(strings.ToLower(stage.Name), "security") {
+				securityFailed = true
+			}
 		}
 	}
-	report.Stages = append(report.Stages, StageResult{
-		StageName: "Security & Capability Check",
-		Passed:    secPassed,
-		Message:   "Capability matrix sandbox compliance confirmed",
-	})
-	if !secPassed {
-		report.FinalStatus = StatusRejected
-		return report
-	}
 
-	// Stage 6: Verified Novelty Status
-	prop.Status = StatusVerified
-	report.Stages = append(report.Stages, StageResult{
-		StageName: "Verified Novelty",
-		Passed:    true,
-		Message:   "Proposal officially certified as Verified Novelty in Alap ecosystem",
-	})
+	switch {
+	case !failed && result.FinalState == niloracle.StateVerified:
+		report.FinalStatus = StatusVerified
+		prop.Status = StatusVerified
+	case securityFailed:
+		report.FinalStatus = StatusRejected
+		prop.Status = StatusRejected
+	default:
+		report.FinalStatus = StatusExperimental
+		prop.Status = StatusExperimental
+	}
 
 	return report
 }

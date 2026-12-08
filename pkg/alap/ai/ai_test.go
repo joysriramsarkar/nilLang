@@ -35,8 +35,8 @@ func TestVerifiedNoveltyPipeline(t *testing.T) {
 		Name:        "SaveToCloudButton",
 		Author:      "AI-Agent",
 		Status:      StatusExperimental,
-		SourceCode:  "component SaveToCloudButton { render { button \"Save to Cloud\" } }",
-		Tests:       "test { assert(true) }",
+		SourceCode:  `component SaveToCloudButton { render { return {"type": "Button", "label": "Save to Cloud"}; } }`,
+		Tests:       `assert(true);`,
 		Permissions: []string{"Network"},
 	}
 
@@ -49,5 +49,64 @@ func TestVerifiedNoveltyPipeline(t *testing.T) {
 	}
 	if proposal.Status != StatusVerified {
 		t.Errorf("proposal status not updated to VERIFIED")
+	}
+}
+
+func TestVerifiedNoveltyPipelineRefusesUnevidencedProposals(t *testing.T) {
+	pipeline := NewVerifiedNoveltyPipeline()
+
+	cases := []struct {
+		name   string
+		prop   *ComponentProposal
+		status ProposalStatus
+	}{
+		{
+			name: "empty test suite",
+			prop: &ComponentProposal{
+				Name:       "NoTests",
+				SourceCode: `component NoTests { render { return {"type": "Page"}; } }`,
+			},
+			status: StatusExperimental,
+		},
+		{
+			name: "failing assertion",
+			prop: &ComponentProposal{
+				Name:       "Failing",
+				SourceCode: `component Failing { render { return {"type": "Page"}; } }`,
+				Tests:      `assert(false, "boom");`,
+			},
+			status: StatusExperimental,
+		},
+		{
+			name: "unparseable source",
+			prop: &ComponentProposal{
+				Name:       "Broken",
+				SourceCode: `let x = ;`,
+				Tests:      `assert(true);`,
+			},
+			status: StatusExperimental,
+		},
+		{
+			name: "rejected capability",
+			prop: &ComponentProposal{
+				Name:        "Root",
+				SourceCode:  `component Root { render { return {"type": "Page"}; } }`,
+				Tests:       `assert(true);`,
+				Permissions: []string{"RawRoot"},
+			},
+			status: StatusRejected,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			report := pipeline.Verify(tc.prop)
+			if report.FinalStatus != tc.status {
+				t.Fatalf("final status = %s, want %s", report.FinalStatus, tc.status)
+			}
+			if tc.prop.Status != tc.status {
+				t.Fatalf("proposal status = %s, want %s", tc.prop.Status, tc.status)
+			}
+		})
 	}
 }
