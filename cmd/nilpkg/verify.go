@@ -8,12 +8,24 @@ import (
 )
 
 func cmdVerify(cfg *nilpkg.Config) {
-	if len(os.Args) < 3 {
-		fmt.Println("ব্যবহার: nilpkg verify <file.nilax>")
+	requireSignature := false
+	path := ""
+	for _, arg := range os.Args[2:] {
+		if arg == "--require-signature" {
+			requireSignature = true
+			continue
+		}
+		if path == "" {
+			path = arg
+		}
+	}
+	if path == "" {
+		fmt.Println("ব্যবহার: nilpkg verify <file.nilax> [--require-signature]")
 		os.Exit(1)
 	}
-
-	path := os.Args[2]
+	if requireSignature {
+		cfg.VerifySignatures = true
+	}
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		fmt.Fprintf(os.Stderr, "❌ ফাইল পাওয়া যায়নি: %s\n", path)

@@ -266,11 +266,17 @@ nilkey verify build/hello-onuron-1.0.0.nilax
 ## 🛒 প্যাকেজ ম্যানেজার (`nilpkg`) & রেজিস্ট্রি
 
 ```bash
-# প্যাকেজ ভেরিফাই করুন
-nilpkg verify build/hello-onuron-1.0.0.nilax
+# প্যাকেজ ভেরিফাই করুন (production-এ signature বাধ্যতামূলক)
+nilpkg verify build/hello-onuron-1.0.0.nilax --require-signature
 
 # লোকাল প্যাকেজ ইনস্টল করুন
 nilpkg install build/hello-onuron-1.0.0.nilax
+
+# registry থেকে ইনস্টল করুন (local index → remote API fallback)
+nilpkg install alap/web
+
+# শুধু development-এ unsigned প্যাকেজ
+nilpkg install build/dev.nilax --allow-unsigned
 
 # ইনস্টলড প্যাকেজ তালিকা
 nilpkg list
@@ -278,6 +284,13 @@ nilpkg list
 # রেজিস্ট্রি সার্ভার চালু করুন (পোর্ট ৮০৮০)
 nilpkg-server
 ```
+
+বেঞ্চমার্ক (execution time + allocations):
+
+```bash
+make bench     # go test -bench . -benchmem ./bench
+```
+
 
 ---
 

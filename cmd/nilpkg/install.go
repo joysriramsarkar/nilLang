@@ -17,12 +17,36 @@ import (
 const maxDownloadBytes = 1 << 30 // 1 GiB
 
 func cmdInstall(cfg *nilpkg.Config) {
-	if len(os.Args) < 3 {
-		fmt.Println("ব্যবহার: nilpkg install <file.nilax | package-name>")
+	allowUnsigned := false
+	requireSignature := false
+	target := ""
+	for _, arg := range os.Args[2:] {
+		switch arg {
+		case "--allow-unsigned":
+			allowUnsigned = true
+		case "--require-signature":
+			requireSignature = true
+		default:
+			if target == "" {
+				target = arg
+			}
+		}
+	}
+	if target == "" {
+		fmt.Println("ব্যবহার: nilpkg install <file.nilax | package-name> [--require-signature | --allow-unsigned]")
 		os.Exit(1)
 	}
-
-	target := os.Args[2]
+	if allowUnsigned && requireSignature {
+		fmt.Fprintln(os.Stderr, "❌ --allow-unsigned and --require-signature cannot be combined")
+		os.Exit(1)
+	}
+	if allowUnsigned {
+		cfg.VerifySignatures = false
+		fmt.Fprintln(os.Stderr, "⚠️  dev mode: unsigned packages are accepted because --allow-unsigned was given")
+	}
+	if requireSignature {
+		cfg.VerifySignatures = true
+	}
 
 	// Initialize database
 	db, err := nilpkg.NewDatabase(cfg)
