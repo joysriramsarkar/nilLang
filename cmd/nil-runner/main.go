@@ -5,6 +5,8 @@ import (
 	"os"
 
 	"github.com/joysriramsarkar/nilLang/compiler/ast"
+	"github.com/joysriramsarkar/nilLang/compiler/capability"
+	"github.com/joysriramsarkar/nilLang/compiler/compiler"
 	"github.com/joysriramsarkar/nilLang/compiler/diagnostics"
 	"github.com/joysriramsarkar/nilLang/compiler/evaluator"
 	"github.com/joysriramsarkar/nilLang/compiler/frontend"
@@ -37,6 +39,12 @@ func main() {
 	}
 	defer reader.Close()
 
+	// The bundle manifest is the application's capability declaration. It is
+	// the only grant source a packaged app has: there is no nil.json next to an
+	// installed .nilax, and a bundle that asks for nothing must therefore run
+	// with no grants rather than with whatever the host happens to allow.
+	granted := bundlePermissions(reader.GetManifest())
+
 	// Prefer the compiled NABC bytecode: it is fully self-contained
 	// (file-module imports are inlined at compile time), so the packaged
 	// app runs from any directory without the original source tree.
@@ -46,10 +54,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "❌ Invalid NABC bytecode: %v\n", err)
 			os.Exit(1)
 		}
-		machine := vm.New(bytecode)
-		if err := machine.Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "❌ Runtime error: %v\n", err)
-			os.Exit(1)
+		if err := runBytecode(bytecode, granted); err != nil {
+			reportRuntimeError(err)
 		}
 		return
 	}
@@ -57,7 +63,7 @@ func main() {
 	// Fallback: execute embedded source (requires the source tree's
 	// relative imports to resolve from the current directory).
 	if srcBytes, err := reader.GetFile("src/main.nil"); err == nil {
-		executeSource(string(srcBytes))
+		executeSource(string(srcBytes), granted)
 		return
 	}
 
@@ -65,8 +71,52 @@ func main() {
 	os.Exit(1)
 }
 
-func executeSource(source string) {
-	program, syntaxErrors, typeErrors := parseAndCheck(source)
+// bundlePermissions returns the capabilities a bundle is allowed to use.
+//
+// A missing manifest or a missing permissions list is treated as "none", not
+// as "unrestricted". That is the fail-closed direction: an old bundle that
+// predates the permission field loses access to gated operations until it is
+// rebuilt with a declaration, instead of silently gaining every capability on
+// the host.
+func bundlePermissions(manifest *bundle.Manifest) []string {
+	if manifest == nil {
+		return nil
+	}
+	if len(manifest.Permissions) == 0 {
+		return nil
+	}
+	out := make([]string, len(manifest.Permissions))
+	copy(out, manifest.Permissions)
+	return out
+}
+
+// newMachine builds the VM the packaged runner executes with.
+//
+// The capability checker is set unconditionally, not optional: the VM treats a
+// nil checker as "allow every native operation", so leaving it unset here
+// would make the packaged runner strictly more permissive than `nil run`.
+func newMachine(bytecode *compiler.Bytecode, granted []string) *vm.VM {
+	machine := vm.New(bytecode)
+	machine.CapabilityChecker = capability.GrantChecker(granted)
+	return machine
+}
+
+func runBytecode(bytecode *compiler.Bytecode, granted []string) error {
+	return newMachine(bytecode, granted).Run()
+}
+
+func reportRuntimeError(err error) {
+	if denied, isDenied := capability.AsDenied(err); isDenied {
+		fmt.Fprintf(os.Stderr, "❌ %s: %s\n", denied.DiagnosticCode(), denied.Error())
+		fmt.Fprintf(os.Stderr, "   = help: %s\n", denied.Suggestion())
+		os.Exit(1)
+	}
+	fmt.Fprintf(os.Stderr, "❌ Runtime error: %v\n", err)
+	os.Exit(1)
+}
+
+func executeSource(source string, granted []string) {
+	program, syntaxErrors, typeErrors := parseAndCheck(source, granted)
 
 	if len(syntaxErrors) > 0 {
 		fmt.Fprintf(os.Stderr, "❌ Syntax errors:\n")
@@ -95,6 +145,13 @@ func executeSource(source string) {
 	env.Set("args", &object.Array{Elements: cliArgs})
 	env.Set("ARGV", &object.Array{Elements: cliArgs})
 
+	// The evaluator's builtins are gated at the call site too. Without this the
+	// source fallback would bypass the manifest permissions the bytecode path
+	// enforces.
+	previousChecker := evaluator.GetCapabilityChecker()
+	evaluator.SetCapabilityChecker(capability.GrantChecker(granted))
+	defer func() { evaluator.SetCapabilityChecker(previousChecker) }()
+
 	result := evaluator.Eval(program, env)
 	if result != nil {
 		if result.Type() == object.ERROR_OBJ {
@@ -109,8 +166,8 @@ func executeSource(source string) {
 	}
 }
 
-func parseAndCheck(source string) (*ast.Program, []string, []string) {
-	res := frontend.Check(source, frontend.Options{})
+func parseAndCheck(source string, capabilities []string) (*ast.Program, []string, []string) {
+	res := frontend.Check(source, frontend.Options{Capabilities: capabilities})
 	if len(res.ParseErrors) > 0 {
 		return res.Program, res.ParseErrors, nil
 	}
