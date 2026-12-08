@@ -56,6 +56,8 @@ func main() {
 		cmdUpdate()
 	case "add":
 		cmdAdd()
+	case "lock":
+		cmdLock()
 	case "profile":
 		cmdProfile()
 	case "game":
@@ -115,6 +117,7 @@ func printUsage() {
 	fmt.Println("  create [name]              ইন্টারেক্টিভভাবে প্রজেক্ট স্ক্যাফোল্ড করুন")
 	fmt.Println("  update                     Nilang কম্পাইলার ও টুলচেইন সর্বশেষ ভার্সনে আপডেট করুন")
 	fmt.Println("  add <package>              Alap ইকোসিস্টেম প্যাকেজ যোগ করুন (যেমন: alap/web)")
+	fmt.Println("  lock                       ইনস্টল করা প্যাকেজ থেকে nil.lock তৈরি করুন")
 	fmt.Println("  profile [list|inspect]     NilLang রানটাইম প্রোফাইল ও ক্যাপাবিলিটি দেখুন")
 	fmt.Println("  game [init|doctor|engines] Android, Godot, Unity, Unreal গেম scaffolding ও readiness check")
 	fmt.Println("  check [path] [--ci]        ক্যাপাবিলিটি ও AI ওরাকল ভ্যালিডেশন চেক করুন (--ci: warning-এ ব্যর্থ)")

@@ -316,6 +316,7 @@ func cmdBuild() {
 	var requestedTargets []string
 	allOS := false
 	sizeFlag := false
+	frozen := false
 
 	// Find project directory (current directory by default, or overridden by arg)
 	projectDir, err := os.Getwd()
@@ -365,6 +366,8 @@ func cmdBuild() {
 			i++
 		} else if arg == "--size" {
 			sizeFlag = true
+		} else if arg == "--frozen" {
+			frozen = true
 		} else if !strings.HasPrefix(arg, "-") {
 			if fi, statErr := os.Stat(rawArg); statErr == nil && fi.IsDir() {
 				candidate := filepath.Join(rawArg, "nil.json")
@@ -401,6 +404,16 @@ func cmdBuild() {
 			fmt.Fprintf(os.Stderr, "   • %v\n", valErr)
 		}
 		os.Exit(1)
+	}
+
+	if frozen {
+		if err := enforceFrozenLockfile(projectDir, cfg.Dependencies); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+		if len(cfg.Dependencies) > 0 {
+			fmt.Printf("   ✓ %s verified (--frozen)\n", "nil.lock")
+		}
 	}
 
 	// Check if WebAssembly target was requested

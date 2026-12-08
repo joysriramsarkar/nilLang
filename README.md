@@ -212,6 +212,13 @@ nil build
 
 এটি আপনার সোর্স কোডকে বাইটকোডে কম্পাইল করে সব রিসোর্স ও ম্যানিফেস্ট সহ `build/my-app-1.0.0.nilax` বান্ডিল তৈরি করবে।
 
+নির্ভরতাগুলো পিন করতে (ইনস্টল করা প্যাকেজ থেকে exact version + checksum):
+
+```bash
+nil lock            # nil.lock তৈরি করে
+nil build --frozen  # lockfile না মিললে বিল্ড বন্ধ করে
+```
+
 ---
 
 ## 🎮 Game / Android / Engine Ready

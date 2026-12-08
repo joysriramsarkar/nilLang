@@ -9,8 +9,10 @@
 
 Import parsing, evaluator module loading, cache-based single initialization,
 cycle rejection, and `export`/`private` visibility are implemented, with
-visibility enforced by both backends. Package resolution through `nil.lock`,
-`import { x as y }` renaming, and concurrent initialization are planned. Sections
+visibility enforced by both backends. Lockfile generation from installed
+packages (`nil lock`) and drift refusal (`nil build --frozen`) are implemented;
+full registry/transitive resolution, `import { x as y }` renaming, and
+concurrent initialization are planned. Sections
 describing those behaviors are target contracts until their module tests are
 enabled.
 
