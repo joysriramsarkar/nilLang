@@ -7,10 +7,12 @@ import (
 
 	"github.com/joysriramsarkar/nilLang/compiler/compiler"
 	"github.com/joysriramsarkar/nilLang/compiler/evaluator"
+	"github.com/joysriramsarkar/nilLang/compiler/frontend"
 	"github.com/joysriramsarkar/nilLang/compiler/lexer"
 	"github.com/joysriramsarkar/nilLang/compiler/object"
 	"github.com/joysriramsarkar/nilLang/compiler/parser"
 	"github.com/joysriramsarkar/nilLang/compiler/vm"
+	pkgcompiler "github.com/joysriramsarkar/nilLang/pkg/compiler"
 )
 
 func loadBytecode(b *testing.B, filename string) *compiler.Bytecode {
@@ -35,6 +37,35 @@ func loadBytecode(b *testing.B, filename string) *compiler.Bytecode {
 // 1. Fibonacci Benchmarks
 func BenchmarkVMFibonacci(b *testing.B) {
 	bc := loadBytecode(b, filepath.Join(".", "fibonacci.nil"))
+	for b.Loop() {
+		machine := vm.New(bc)
+		if err := machine.Run(); err != nil {
+			b.Fatalf("VM error: %v", err)
+		}
+	}
+}
+
+// loadMIR compiles a benchmark program through the canonical HIR/MIR path so the
+// default backend can be compared with the legacy direct compiler.
+func loadMIR(b *testing.B, filename string) *compiler.Bytecode {
+	b.Helper()
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		b.Fatalf("failed to read %s: %v", filename, err)
+	}
+	res := frontend.Check(string(data), frontend.Options{Filename: filename})
+	if !res.OK {
+		b.Fatalf("frontend rejected %s: %s", filename, res.ErrSummary())
+	}
+	bc, err := pkgcompiler.CompileViaMir(res.Lowered)
+	if err != nil {
+		b.Fatalf("MIR compile failed for %s: %v", filename, err)
+	}
+	return bc
+}
+
+func BenchmarkMIRFibonacci(b *testing.B) {
+	bc := loadMIR(b, filepath.Join(".", "fibonacci.nil"))
 	for b.Loop() {
 		machine := vm.New(bc)
 		if err := machine.Run(); err != nil {
@@ -89,6 +120,16 @@ func BenchmarkEvaluatorPrimeSieve(b *testing.B) {
 // 3. Closure Counter Benchmarks
 func BenchmarkVMClosureCounter(b *testing.B) {
 	bc := loadBytecode(b, filepath.Join(".", "closure_counter.nil"))
+	for b.Loop() {
+		machine := vm.New(bc)
+		if err := machine.Run(); err != nil {
+			b.Fatalf("VM error: %v", err)
+		}
+	}
+}
+
+func BenchmarkMIRClosureCounter(b *testing.B) {
+	bc := loadMIR(b, filepath.Join(".", "closure_counter.nil"))
 	for b.Loop() {
 		machine := vm.New(bc)
 		if err := machine.Run(); err != nil {

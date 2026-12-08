@@ -11,7 +11,7 @@ CGO_ENABLED ?= 0
 
 TARGETS = nil nilc nil-bootstrap nil-lsp nil-runner nilpkg nilpkg-server nilkey nil-contract softbusd
 
-.PHONY: all build bootstrap bootstrap-verify test race contracts contracts-verify clean install uninstall release
+.PHONY: all build bootstrap bootstrap-verify test bench race contracts contracts-verify clean install uninstall release
 
 all: build
 
@@ -29,6 +29,10 @@ bootstrap-verify: build
 
 test:
 	$(GO) test -v ./...
+
+# Official benchmark suite: execution time and — with -benchmem — allocations.
+bench:
+	$(GO) test -bench . -benchmem ./bench
 
 # The race gate: concurrency, task bookkeeping and the engines that share state.
 race:
