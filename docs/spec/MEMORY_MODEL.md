@@ -8,14 +8,20 @@
 ## 0. Implementation Boundary
 
 The repository contains a tracing mark-and-sweep collector with cycle tests
-(`runtime/gc`). It is a standalone package today: neither the tree-walking
-evaluator nor the stack VM routes its allocations through `Track`, so no
-execution path is currently collected by it and the live root sets below are
-not scanned at runtime.
-Integration of every VM value, closure, task, component, and native handle into
-one managed heap is not yet a Nilang 0.1 guarantee. Root kinds below are the
-required integration checklist; a root is conforming only when backed by a GC
-test.
+(`runtime/gc`). The stack VM can be attached to it with `VM.EnableGC`: heap
+allocations (arrays, hashes, closures and cells, futures, tasks) are then
+registered, and `GCRoots` rebuilds the root set from the live operand stack,
+globals and active frames. No shipped CLI execution path attaches the collector
+by default, and the tree-walking evaluator does not route its allocations
+through it.
+
+The collector reclaims bookkeeping entries only. It does not free memory that
+Go's allocator owns; that remains Go's GC's job. Its purpose is reachability
+instrumentation and heap statistics, not a standalone allocator and not a
+Nilang 0.1 memory-reclamation guarantee. Integration of every VM value, closure,
+task, component, and native handle into one managed heap is not yet a Nilang 0.1
+guarantee. Root kinds below are the required integration checklist; a root is
+conforming only when backed by a GC test.
 
 ## 1. Managed Execution & Memory Safety Guarantee
 
