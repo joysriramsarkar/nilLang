@@ -1190,6 +1190,10 @@ func (vm *VM) Run() (err error) {
 			future := object.NewFuture()
 			vm.allocateObject(future)
 			scope := concurrency.NewTaskScope(vm.ensureTaskScope())
+			// `cancel(f)` reaches the same structured scope the scheduler
+			// cancels on a timeout; Future.Cancel is the language-level door
+			// into it.
+			future.SetCancel(scope.Cancel)
 			vm.taskChildrenMu.Lock()
 			vm.taskChildren = append(vm.taskChildren, scope)
 			vm.taskChildrenMu.Unlock()

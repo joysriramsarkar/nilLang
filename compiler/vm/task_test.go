@@ -48,6 +48,24 @@ func TestOpTaskSharesGlobalsWithParent(t *testing.T) {
 	}
 }
 
+// TestCancelStopsTaskAtCallSite pins explicit cancellation at the VM level
+// (CONCURRENCY.md §3.1.1). cancel(f) must reach the task's structured scope and
+// the awaiting program must observe TaskCancelled.
+func TestCancelStopsTaskAtCallSite(t *testing.T) {
+	machine := New(compileSource(t, `
+		let f = task { let i = 0; while (i < 200000000) { i = i + 1; } return i; };
+		cancel(f);
+		await f;`))
+	err := machine.Run()
+	if err == nil {
+		t.Fatal("expected cancellation, got nil")
+	}
+	category, ok := object.CategoryOf(err)
+	if !ok || category != object.CategoryTaskCancelled {
+		t.Fatalf("category = %q, want TaskCancelled (got %v)", category, err)
+	}
+}
+
 // TestOpTaskFaultCancelsSiblings pins the structured tree at the VM level:
 // the faulted child's scope is Faulted, and the fault travelled through the
 // shared parent, which is what cancels the siblings (CONCURRENCY.md §3.1).

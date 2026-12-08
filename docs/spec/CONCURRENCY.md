@@ -43,15 +43,15 @@ A task progresses through well-defined lifecycle states:
 **Single-Resolution Invariant**: A task's terminal state is immutable and observed by `await` exactly once. Observing it more than once yields the same terminal state; it never consumes the completion.
 
 **Cause preservation**: a faulted task carries the error that faulted it, and
-`await` reports it. This holds for a task whose body fails directly. For a task
-that fails *because a child task failed*, the parent currently reports
-`TaskCancelled` rather than the child's cause — see §4.2.
+`await` reports it. This holds for a task whose body fails directly and for a
+task that fails because a child task failed: the child's error reaches the
+parent rather than being flattened to a generic cancellation.
 
 ---
 
 ## 3. Structured Concurrency Scope
 
-Tasks must not outlive the scope that created them. All concurrent tasks belong to a hierarchical parent scope:
+Tasks must not outlive the scope that created them. All concurrent tasks belong to a hierarchical parent scope (the join rule is not yet enforced at scope exit; see §4.2):
 
 ```text
 Parent Task Scope
@@ -64,6 +64,9 @@ Parent Task Scope
 1. If a **parent task is cancelled**, all unfinished child tasks are automatically signalled for cancellation.
 2. If any **child task fails with an unhandled exception**, sibling child tasks are cancelled, and the parent task fails with the aggregated failure.
 3. A scope does not exit until all child tasks have reached a terminal state (`Fulfilled`, `Faulted`, or `Cancelled`).
+4. `cancel(future)` asks the task behind a future to stop and returns `Void`. It
+   follows the same cascade as a timeout: the task's subtree is cancelled, and an
+   `await` on the future observes `TaskCancelled` rather than a fault.
 
 ### 3.2 Timeouts
 ```nil
@@ -102,10 +105,7 @@ records the unimplemented ones rather than leaving them to be discovered.
 
 ### 4.2 Known gaps
 
-- **Explicit cancellation is not implemented.** There is no `cancel()`, so §3.1.1
-  has no way to be triggered; a deadline (`withTimeout`) is the only route to a
-  cancelled tree.
-- **A nested fault loses its cause.** When a *child* task faults, the parent
-  surfaces `TaskCancelled` rather than the child's error, so a fault two tasks
-  deep is indistinguishable from a timeout. At the top level the fault is typed
-  and names its cause.
+- **Child tasks are not joined at scope exit.** A parent that spawns a child and
+  returns without awaiting it reaches `Fulfilled` before the child does, so the
+  child can outlive the scope that created it. Explicit `cancel()`, the
+  parent-to-child cascade, and nested fault-cause preservation are implemented.

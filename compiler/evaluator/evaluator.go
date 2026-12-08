@@ -480,7 +480,7 @@ func evalNode(node ast.Node, env *object.Environment) object.Object {
 		// through to them (L6.2). The store lock in object.Environment is
 		// what makes that sharing memory-safe across goroutines.
 		taskEnv := object.NewEnclosedEnvironment(env)
-		task := scope.Spawn(func(ctx context.Context) (object.Object, error) {
+		task := scope.SpawnWithScope(func(ctx context.Context) (object.Object, error) {
 			result := Eval(node.Body, taskEnv)
 			if returnValue, ok := result.(*object.ReturnValue); ok {
 				result = returnValue.Value
@@ -496,10 +496,16 @@ func evalNode(node ast.Node, env *object.Environment) object.Object {
 				return nil, taskBodyError(result)
 			}
 			return result, nil
+		}, func(child *concurrency.Task) {
+			// Bind the new task to the body's environment before the goroutine
+			// starts. A nested `task` inside this body then resolves its parent
+			// from this scope instead of the enclosing one.
+			taskEnv.SetScope(child)
 		})
 		// Bridge the task tree's future to the language-level future the
 		// program awaits. The tree owns cancellation and fault routing;
 		// this future owns the value the program observes.
+		future.SetCancel(task.Cancel)
 		go func() {
 			value, err := task.Await()
 			if err != nil {

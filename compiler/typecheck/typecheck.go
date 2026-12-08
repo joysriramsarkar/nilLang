@@ -267,6 +267,11 @@ func (c *Checker) initBuiltins() {
 	c.registerBuiltin("hasSuffix", []types.Type{types.Any, types.Any}, 2, 2, types.Bool, "pure")
 	c.registerBuiltin("writeFile", []types.Type{types.String, types.String}, 2, 2, types.Bool, "io")
 	c.registerBuiltin("send", []types.Type{types.Any, types.Any}, 2, 2, types.Void, "concurrency")
+	// cancel asks the task behind a future to stop (CONCURRENCY.md §3.1.1).
+	// The argument is Any here for the same reason as withTimeout's function:
+	// futures have no first-order type in this checker yet, and the evaluator
+	// and VM refuse a non-future at the call.
+	c.registerBuiltin("cancel", []types.Type{types.Any}, 1, 1, types.Void, "concurrency")
 	// withTimeout runs a zero-argument function under a millisecond deadline
 	// (CONCURRENCY.md §3.2). The second parameter is Any because a function
 	// value has no first-order parameter type here; the evaluator and the VM

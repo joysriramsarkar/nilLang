@@ -588,6 +588,9 @@ type Future struct {
 	done      chan struct{}
 	result    futureResult
 	completed bool
+	// cancel cancels the task that produced this future. It is nil for a
+	// future not backed by a task.
+	cancel func()
 }
 
 func NewFuture() *Future {
@@ -624,6 +627,32 @@ func (f *Future) Complete(value Object, err error) {
 	f.result = futureResult{Value: value, Err: err}
 	f.completed = true
 	close(f.done)
+}
+
+// SetCancel attaches the cancellation hook for the task that owns this future.
+func (f *Future) SetCancel(cancel func()) {
+	f.mu.Lock()
+	f.cancel = cancel
+	f.mu.Unlock()
+}
+
+// Cancel asks the producing task to stop. It reports whether a live task was
+// asked and returns false for a future that has already completed or has no
+// task behind it.
+func (f *Future) Cancel() bool {
+	f.mu.Lock()
+	if f.completed {
+		f.mu.Unlock()
+		return false
+	}
+	cancel := f.cancel
+	f.mu.Unlock()
+
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
 }
 func (f *Future) Await() (Object, error) {
 	<-f.done

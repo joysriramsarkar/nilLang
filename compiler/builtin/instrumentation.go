@@ -62,6 +62,7 @@ func IsPure(name string) bool {
 // E0202 check agree with the static one for `pure fn` bodies that reach them.
 var runtimeEffectful = map[string]bool{
 	"withTimeout": true,
+	"cancel":      true,
 	"send":        true,
 	"receive":     true,
 	"Channel":     true,

@@ -132,8 +132,8 @@ func TestConcurrencySpecConformance(t *testing.T) {
 			Rule:   "a cancelled task reports Cancelled to await",
 			Status: ruleImplemented,
 			Want: func(t *testing.T) {
-				// Reached through the only cancellation the language exposes
-				// today, a deadline. There is no user-callable cancel().
+				// Reached through a deadline here; explicit cancel() is covered
+				// by the §3.1.1 row below.
 				got := evalValue(t, `withTimeout(1, fn() { let i = 0; while (i < 200000000) { i = i + 1; } return i; });`)
 				if !strings.Contains(got, "TaskCancelled") {
 					t.Errorf("an expired deadline reported %q, want a TaskCancelled error", got)
@@ -144,19 +144,38 @@ func TestConcurrencySpecConformance(t *testing.T) {
 			Ref:      "§3.1.2 cascading",
 			Rule:     "a child that faults cancels its siblings and fails the parent with the aggregated failure",
 			Keywords: []string{"cascading cancellation", "siblings"},
-			Status:   rulePartial,
+			Status:   ruleImplemented,
 			Want: func(t *testing.T) {
-				// The parent does fail, and it does surface an error — but the
-				// error is `TaskCancelled`, not the child's fault. The cause is
-				// lost one level down, so a fault two tasks deep is
-				// indistinguishable from a timeout. Asserted here so that
-				// improving the diagnostic is a visible change.
+				// The parent fails with the child's cause, not a generic
+				// cancellation. Nested tasks are owned by the task that
+				// spawned them, so the fault travels up instead of cancelling
+				// the parent out from under itself.
 				got := evalValue(t, `let f = task { let g = task { return 1 / 0; }; let v = await g; return v; }; await f;`)
-				if !strings.Contains(got, "Task") {
-					t.Errorf("a faulting child did not surface an error to the parent: %q", got)
+				if !strings.Contains(got, "TaskFaulted") {
+					t.Fatalf("a faulting child surfaced %q, want TaskFaulted", got)
 				}
 				if !strings.Contains(got, "division by zero") {
-					t.Logf("known gap: the parent's error is %q, which does not name the child's cause", got)
+					t.Fatalf("the parent lost the child's cause: %q", got)
+				}
+			},
+		},
+		{
+			Ref:      "§3.1.3 child join",
+			Rule:     "a scope does not exit until all child tasks have reached a terminal state",
+			Keywords: []string{"child-task join", "scope exit"},
+			Status:   rulePartial,
+			Want: func(t *testing.T) {
+				// A parent that spawns a child and returns without awaiting it
+				// completes first. This is the remaining structured-concurrency
+				// gap: the child outlives the scope that created it.
+				got := evalValue(t, `
+					let parent = task {
+						let child = task { let i = 0; while (i < 10000000) { i = i + 1; } return i; };
+						return "parent-done";
+					};
+					await parent;`)
+				if got != "parent-done" {
+					t.Logf("scope now joins its children (%q); update this row", got)
 				}
 			},
 		},
@@ -210,33 +229,40 @@ func TestConcurrencySpecConformance(t *testing.T) {
 			Rule:   "the scheduler intercepts a runtime exception and types it",
 			Status: ruleImplemented,
 			Want: func(t *testing.T) {
-				// Calling a non-callable is a runtime exception the type
-				// checker cannot see through, which makes it the honest
-				// case for "the scheduler intercepts an exception".
-				got := evalValue(t, `let notAFunction = 5; let f = task { return notAFunction(); }; await f;`)
+				// Calling a value whose declared type is `Any` is a runtime
+				// exception the type checker cannot resolve: `Any` may be a
+				// function. That makes it the honest case for "the scheduler
+				// intercepts an exception".
+				got := evalValue(t, `let dynamicValue: Any = 5; let f = task { return dynamicValue(); }; await f;`)
 				if !strings.Contains(got, "TaskFaulted") {
 					t.Errorf("a runtime exception inside a task reported %q, want TaskFaulted", got)
 				}
 			},
 		},
 		{
-			Ref:  "§3.1.1 explicit cancellation",
-			Rule: "a task can be cancelled explicitly, and cancelling a parent cancels its children",
-			// Written into contracts/compatibility/matrix.json by this file's
-			// own publication check, which is why it is spelled out here: a
-			// gap nobody published is a gap nobody is tracking.
+			Ref:      "§3.1.1 explicit cancellation",
+			Rule:     "a task can be cancelled explicitly, and cancelling a parent cancels its children",
 			Keywords: []string{"cancel()", "explicit cancellation"},
-			Status:   ruleNotImplemented,
+			Status:   ruleImplemented,
 			Want: func(t *testing.T) {
-				// There is no cancel() in the language. The assertion is that
-				// it is absent, so that adding one without finishing the
-				// cascade rules shows up here.
-				got := evalValue(t, `let f = task { return 1; }; cancel(f); await f;`)
-				if !strings.HasPrefix(got, "GATE:") {
-					t.Fatalf("cancel() now exists and returns %q; implement the cascade rules in this table before promoting this row", got)
+				got := evalValue(t, `let f = task { let i = 0; while (i < 200000000) { i = i + 1; } return i; }; cancel(f); await f;`)
+				if !strings.Contains(got, "TaskCancelled") {
+					t.Fatalf("cancel() reported %q, want TaskCancelled", got)
 				}
-				if !strings.Contains(got, "E0102") {
-					t.Errorf("cancel() should be rejected as an undefined identifier, got: %s", got)
+
+				// Cancelling the parent must reach the child. The child is
+				// awaited inside the parent, so the parent cannot finish on
+				// its own; only the cascade can settle this tree.
+				cascade := evalValue(t, `
+					let parent = task {
+						let child = task { let i = 0; while (i < 200000000) { i = i + 1; } return i; };
+						let v = await child;
+						return v;
+					};
+					cancel(parent);
+					await parent;`)
+				if !strings.Contains(cascade, "TaskCancelled") {
+					t.Fatalf("cancelling a parent reported %q, want TaskCancelled", cascade)
 				}
 			},
 		},

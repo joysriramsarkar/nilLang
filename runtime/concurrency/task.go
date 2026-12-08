@@ -69,10 +69,26 @@ func NewTaskScope(parent *Task) *Task {
 
 // Spawn executes a computation in a goroutine managed by this task scope
 func (t *Task) Spawn(action func(ctx context.Context) (object.Object, error)) *Task {
+	return t.SpawnWithScope(action, nil)
+}
+
+// SpawnWithScope is Spawn with a hook that runs after the child task exists but
+// before its goroutine can execute.
+//
+// The evaluator uses it to bind the child to the environment its body will run
+// in. Without that binding a nested `task` looked up the enclosing environment's
+// scope and became a sibling of its parent, so a fault in the inner task
+// cancelled the outer one and the parent reported TaskCancelled instead of the
+// child's cause.
+func (t *Task) SpawnWithScope(action func(ctx context.Context) (object.Object, error), bind func(*Task)) *Task {
 	child := NewTaskScope(t)
 	child.mu.Lock()
 	child.status = StatusRunning
 	child.mu.Unlock()
+
+	if bind != nil {
+		bind(child)
+	}
 
 	go func() {
 		defer func() {
