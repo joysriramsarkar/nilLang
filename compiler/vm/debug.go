@@ -46,10 +46,17 @@ type DebugState struct {
 	enabled     bool
 	breakpoints map[string]map[int]bool
 	singleStep  bool
-	skip        *Location
-	pauseReq    bool
-	last        Location
-	onPause     func(Location)
+	// stepMode is 0 when not stepping, 1 for line, 2 for over and 3 for out.
+	// stepDepth is the frame depth the step started at.
+	stepMode  int
+	stepDepth int
+	// stepStart is the location a step began at; step-in stops on a line or
+	// function change from here.
+	stepStart Location
+	skip      *Location
+	pauseReq  bool
+	last      Location
+	onPause   func(Location)
 }
 
 // NewDebugState returns an enabled debugger state.
@@ -132,6 +139,36 @@ func (d *DebugState) Breakpoints() map[string][]int {
 // stops at the next source location.
 func (d *DebugState) Step() {
 	d.mu.Lock()
+	d.stepMode = 1
+	d.stepDepth = 0
+	d.stepStart = d.last
+	d.singleStep = true
+	d.pauseReq = false
+	loc := d.last
+	d.skip = &loc
+	d.mu.Unlock()
+}
+
+// StepOver stops at the next source location in this frame or a shallower one;
+// a call made by the current line is executed without stopping inside it.
+func (d *DebugState) StepOver(depth int) {
+	d.mu.Lock()
+	d.stepMode = 2
+	d.stepDepth = depth
+	d.stepStart = d.last
+	d.singleStep = true
+	d.pauseReq = false
+	loc := d.last
+	d.skip = &loc
+	d.mu.Unlock()
+}
+
+// StepOut stops after the current frame returns to its caller.
+func (d *DebugState) StepOut(depth int) {
+	d.mu.Lock()
+	d.stepMode = 3
+	d.stepDepth = depth
+	d.stepStart = d.last
 	d.singleStep = true
 	d.pauseReq = false
 	loc := d.last
@@ -144,6 +181,7 @@ func (d *DebugState) Step() {
 func (d *DebugState) Continue() {
 	d.mu.Lock()
 	d.singleStep = false
+	d.stepMode = 0
 	d.pauseReq = false
 	loc := d.last
 	d.skip = &loc
@@ -183,14 +221,28 @@ func (d *DebugState) check(vm *VM) bool {
 		d.notify(loc)
 		return true
 	}
-	if d.skip != nil && *d.skip == loc {
+	if d.skip != nil {
+		if d.skip.File == loc.File && d.skip.Line == loc.Line {
+			return false
+		}
 		d.skip = nil
-		return false
 	}
-	if d.singleStep {
-		d.singleStep = false
-		d.notify(loc)
-		return true
+	if d.singleStep || d.stepMode != 0 {
+		stop := false
+		switch d.stepMode {
+		case 1:
+			stop = loc.Line != d.stepStart.Line || loc.Function != d.stepStart.Function
+		case 2:
+			stop = vm.framesIndex <= d.stepDepth
+		case 3:
+			stop = vm.framesIndex < d.stepDepth
+		}
+		if stop {
+			d.singleStep = false
+			d.stepMode = 0
+			d.notify(loc)
+			return true
+		}
 	}
 	if lines, ok := d.breakpoints[loc.File]; ok && lines[loc.Line] {
 		d.notify(loc)

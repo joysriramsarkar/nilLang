@@ -333,6 +333,12 @@ func (vm *VM) LastPoppedStackElem() object.Object {
 	return vm.lastPoppedStackElem
 }
 
+// FrameDepth is the number of active call frames, used by the debugger to
+// implement step-over and step-out.
+func (vm *VM) FrameDepth() int {
+	return vm.framesIndex
+}
+
 // GetGlobal returns the value stored in a global slot, or nil when the slot is
 // empty or out of range.
 //

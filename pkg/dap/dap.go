@@ -474,9 +474,9 @@ func (s *Server) handleMessage(msg map[string]any) (done bool, err error) {
 		}
 		s.respond(reqSeq, command, true, map[string]any{"allThreadsContinued": true}, "")
 	case "next":
-		if s.ds != nil {
+		if s.ds != nil && s.machine != nil {
 			s.stopReason = "step"
-			s.ds.Step()
+			s.ds.StepOver(s.machine.FrameDepth())
 			s.resume()
 		}
 		s.respond(reqSeq, command, true, nil, "")
@@ -488,9 +488,9 @@ func (s *Server) handleMessage(msg map[string]any) (done bool, err error) {
 		}
 		s.respond(reqSeq, command, true, nil, "")
 	case "stepOut":
-		if s.ds != nil {
+		if s.ds != nil && s.machine != nil {
 			s.stopReason = "step"
-			s.ds.Step()
+			s.ds.StepOut(s.machine.FrameDepth())
 			s.resume()
 		}
 		s.respond(reqSeq, command, true, nil, "")
