@@ -40,6 +40,7 @@ import (
 	"github.com/joysriramsarkar/nilLang/compiler/object"
 	"github.com/joysriramsarkar/nilLang/compiler/toolchain"
 	"github.com/joysriramsarkar/nilLang/compiler/vm"
+	pkgcompiler "github.com/joysriramsarkar/nilLang/pkg/compiler"
 )
 
 // Outcome is what one engine did with a program.
@@ -129,6 +130,36 @@ func VM(program astProgram) Outcome {
 		return outcome
 	}
 	outcome.Text, outcome.Failed, outcome.Message = render(machine.LastPoppedStackElem())
+	return outcome
+}
+
+// MIR runs a program through the canonical IR path: HIR, MIR, MIR bytecode.
+//
+// It is separate from VM so a corpus test can ask the question the default path
+// cannot yet answer: does the IR path agree with the AST path on every program
+// the suite knows? A construct MIR cannot lower is reported as Skipped, not as a
+// failure, because the backend refuses it explicitly.
+func MIR(program astProgram) Outcome {
+	outcome := Outcome{Engine: "mir"}
+
+	bc, err := pkgcompiler.CompileViaMir(program)
+	if err != nil {
+		if strings.Contains(err.Error(), "does not support") {
+			outcome.Skipped = "mir: " + err.Error()
+		} else {
+			outcome.Failed = true
+			outcome.Message = err.Error()
+		}
+		return outcome
+	}
+
+	machine := vm.New(bc)
+	if err := machine.Run(); err != nil {
+		outcome.Failed = true
+		outcome.Message = err.Error()
+		return outcome
+	}
+	outcome.Text, outcome.Failed, outcome.Message = render(machine.StackTop())
 	return outcome
 }
 

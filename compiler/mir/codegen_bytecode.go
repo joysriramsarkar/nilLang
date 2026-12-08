@@ -109,6 +109,12 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 
 	// Step 1: Emit any standalone functions into constants
 	for name, fn := range prog.Functions {
+		// Define the function's own name before emitting its body. A recursive
+		// call resolves through the enclosing symbol table; defining the name
+		// afterwards made `fn fact(n) { ... fact(n-1) ... }` fail with
+		// "undefined function fact in MIR call".
+		sym := e.symbolTable.Define(name)
+
 		subEmitter := &BytecodeEmitter{
 			constants:    e.constants,
 			symbolTable:  compiler.NewEnclosedSymbolTable(e.symbolTable),
@@ -132,7 +138,6 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 
 		e.constants = subEmitter.constants
 		fnIdx := e.addConstant(compiledFn)
-		sym := e.symbolTable.Define(name)
 		if sym.Scope == compiler.GlobalScope {
 			e.emitOp(code.OpClosure, fnIdx, 0)
 			e.emitOp(code.OpSetGlobal, sym.Index)

@@ -34,6 +34,16 @@ type Lowerer struct {
 	// It exists for one reason: a program's top-level expression *is* the program's
 	// value, and MIR is where that fact belongs. See `LowerHIR`.
 	lastStatement Operand
+
+	// loops is the stack of enclosing loops, innermost last. It gives `break`
+	// and `continue` their targets; without it HIR's LoopControlStmt reached the
+	// default and was dropped, so a loop with a break ran every iteration.
+	loops []mirLoop
+}
+
+type mirLoop struct {
+	breakBlock    string
+	continueBlock string
 }
 
 func NewLowerer() *Lowerer {
@@ -238,6 +248,14 @@ func (p *Program) NoteUnsupported(kind string) {
 }
 
 func (l *Lowerer) lowerStatement(stmt hir.Statement) {
+	if l.currentBlock != nil && l.currentBlock.Terminator != nil {
+		// A statement after `break`, `continue` or `return` is unreachable.
+		// Lowering it into the terminated block would place its instructions
+		// before the jump in the emitted stream, so the "unreachable" code
+		// would run first. A fresh block keeps it unreachable.
+		l.currentBlock = l.newBlock("bb_unreachable")
+	}
+
 	switch s := stmt.(type) {
 	case *hir.TypeDeclStmt:
 		// A declaration emits no instruction.
@@ -427,11 +445,13 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 		// Body block
 		l.currentBlock = bodyBB
 		l.pushScope()
+		l.loops = append(l.loops, mirLoop{breakBlock: exitBB.ID, continueBlock: condBB.ID})
 		if s.Body != nil {
 			for _, st := range s.Body.Statements {
 				l.lowerStatement(st)
 			}
 		}
+		l.loops = l.loops[:len(l.loops)-1]
 		l.popScope()
 		if l.currentBlock.Terminator == nil {
 			l.terminate(JumpTerminator{Target: condBB.ID})
@@ -439,6 +459,21 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 
 		// Continue in exit block
 		l.currentBlock = exitBB
+
+	case *hir.LoopControlStmt:
+		if len(l.loops) == 0 {
+			l.currentProg.NoteUnsupported(s.Kind + " outside a loop")
+			return
+		}
+		loop := l.loops[len(l.loops)-1]
+		switch s.Kind {
+		case "break":
+			l.terminate(JumpTerminator{Target: loop.breakBlock})
+		case "continue":
+			l.terminate(JumpTerminator{Target: loop.continueBlock})
+		default:
+			l.currentProg.NoteUnsupported("loop control " + s.Kind)
+		}
 	}
 }
 
@@ -723,9 +758,13 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		// rare enough that the common case should stay readable in the MIR dump.
 		fnName := e.Name
 		if fnName == "" {
-			fnName = fmt.Sprintf("fn_anon_%d", l.tempCounter)
-			l.tempCounter++
-		} else if _, taken := l.currentProg.Functions[fnName]; taken {
+			// A closure needs a closure-creation instruction and a free-variable
+			// capture list. MIR has neither, so the value would have been a name
+			// with nothing behind it. Refuse instead of lowering to null.
+			l.currentProg.NoteUnsupported("anonymous function/closure")
+			return ConstOperand{Value: nil}
+		}
+		if _, taken := l.currentProg.Functions[fnName]; taken {
 			fnName = fmt.Sprintf("%s$%d", e.Name, l.tempCounter)
 			l.tempCounter++
 		}
