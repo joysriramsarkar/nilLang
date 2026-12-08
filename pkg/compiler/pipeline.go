@@ -79,7 +79,11 @@ func (p *Pipeline) WithBackend(backend Backend) *Pipeline {
 // checked program.
 func CompileViaMir(program *ast.Program) (*compiler.Bytecode, error) {
 	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(program))
-	return mir.NewBytecodeEmitter(nil).EmitProgram(mir.NewLowerer().LowerHIR(optimized))
+	mirProg := mir.NewLowerer().LowerHIR(optimized)
+	if len(mirProg.Unsupported) > 0 {
+		return nil, fmt.Errorf("MIR backend does not support: %s", strings.Join(mirProg.Unsupported, "; "))
+	}
+	return mir.NewBytecodeEmitter(nil).EmitProgram(mirProg)
 }
 
 // CompileFile reads and compiles a .nil file

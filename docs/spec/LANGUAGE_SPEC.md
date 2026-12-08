@@ -414,16 +414,18 @@ A select that names only one arm cannot be printed correctly, which is the point
 
 ### 6.3.1 Backends and the canonical path
 
-Every backend consumes the lowered program, and the MIR path is `AST → HIR → MIR → target`. `nil run --vm --backend=mir` selects it; the default is the older AST-to-bytecode compiler.
+Every backend consumes the lowered program, and the MIR path is `AST → HIR → MIR → target`. `nil run --backend=mir` selects it and implies the VM; the default is the older AST-to-bytecode compiler.
 
-`TestThreeEnginesAgree` is what holds the two to the same behaviour: twenty-two programs run through the evaluator, the direct compiler and the MIR emitter, requiring all three to answer identically. Four faults were found this way that no amount of reading MIR would have shown:
+`TestThreeEnginesAgree` is what holds the two to the same behaviour: the conformance corpus runs through the evaluator, the direct compiler and the MIR emitter, requiring all three to answer identically. Four faults were found this way that no amount of reading MIR would have shown:
 
 - a list literal compiled to `call array(...)` and a map to `call map(...)`, names the VM does not have — a literal is not a call, and spelling it as one invented a function every backend would have had to be taught. They are `AggregateInst`, emitting `OpArray` / `OpHash`;
 - every named function became `fn_anon_N`, so no call site could find it;
 - subscript and field access emitted no opcode at all, leaving both operands on the stack, so `xs[1]` produced `1` and `m["k"]` produced `"k"` — the right *shape* of answer, answering the wrong question;
 - a builtin call pushed its arguments before its callee, so every builtin failed with a message naming the argument rather than the ordering.
 
-**The MIR path is selectable, not the default.** Those four are the language's core. Modules, imports, `task`/`await`, components and capabilities have not been through the comparison, and swapping a shipped path for a partly-verified one is a worse trade than the duplication `L3.4` set out to remove. Promoting it is gated on conformance over the whole suite.
+Two more were fixed after that list was written. `SetIndexInst` was lowered but never emitted, so `xs[0] = 9` and `p.x = 9` ran and left the container untouched. And an expression the lowerer did not know became `null`: a task printed `null` instead of its result. The MIR program now records unsupported constructs and `CompileViaMir` refuses them, so `--backend=mir` fails loudly until task/await lowering exists.
+
+**The MIR path is selectable, not the default.** Those six are the language's core. Modules, imports, `task`/`await`, components and capabilities have not been through the comparison, and swapping a shipped path for a partly-verified one is a worse trade than the duplication `L3.4` set out to remove. Promoting it is gated on conformance over the whole suite.
 
 **What the MIR backend does not carry yet.** Source positions: MIR instructions have no token, so a breakpoint cannot be placed by line. Inventing positions would put a debugger on a plausible-looking wrong line, which is worse than admitting the step is unlocated. Global names *are* emitted, because a backend that omits them silently reduces a debugger to a slot viewer.
 

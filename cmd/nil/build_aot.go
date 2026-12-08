@@ -60,6 +60,10 @@ func buildAOT(projectDir string, outPath string, keepModule bool) string {
 	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(res.Lowered))
 	mirProg := mir.NewLowerer().LowerHIR(optimized)
 	mir.NewOptimizer().OptimizeProgram(mirProg)
+	if len(mirProg.Unsupported) > 0 {
+		fmt.Fprintf(os.Stderr, "❌ MIR backend cannot lower: %v\n", mirProg.Unsupported)
+		return ""
+	}
 
 	module, err := llvm.NewEmitter(llvm.TargetHost).Emit(mirProg)
 	if err != nil {

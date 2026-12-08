@@ -1,6 +1,7 @@
 package mir
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/joysriramsarkar/nilLang/compiler/ast"
@@ -211,6 +212,21 @@ func TestThreeEnginesAgree(t *testing.T) {
 			source: `let result = len([1, 2]) * 3;`,
 			want:   "6",
 		},
+		{
+			name:   "an array element write",
+			source: `let xs = [1, 2]; xs[0] = 9; let result = xs[0];`,
+			want:   "9",
+		},
+		{
+			name:   "a struct field write",
+			source: `struct P { x: Int } let p = P { x: 1 }; p.x = 9; let result = p.x;`,
+			want:   "9",
+		},
+		{
+			name:   "a hash entry write",
+			source: `let m = {"k": 1}; m["k"] = 9; let result = m["k"];`,
+			want:   "9",
+		},
 	}
 
 	for _, tc := range cases {
@@ -229,6 +245,90 @@ func TestThreeEnginesAgree(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMIRRecordsUnsupportedConstructs pins the no-silent-null rule.
+//
+// A task used to reach lowerExpression's default and become `null`: `let v =
+// await (task { return 1; });` printed null instead of 1. Reporting the construct
+// is not the same as supporting it, but it turns a wrong answer into a refusal,
+// and the refusal is what CompileViaMir surfaces.
+func TestMIRRecordsUnsupportedConstructs(t *testing.T) {
+	res := frontend.Check(`let f = task { return 1; }; let result = await f;`, frontend.Options{Filename: "task.nil"})
+	if !res.OK {
+		t.Fatalf("source was rejected: %s", res.ErrSummary())
+	}
+
+	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(res.Lowered))
+	prog := NewLowerer().LowerHIR(optimized)
+
+	joined := strings.Join(prog.Unsupported, " ")
+	if !strings.Contains(joined, "task") {
+		t.Fatalf("task expression was not recorded as unsupported: %v", prog.Unsupported)
+	}
+	if !strings.Contains(joined, "await") {
+		t.Fatalf("await expression was not recorded as unsupported: %v", prog.Unsupported)
+	}
+}
+
+// TestOptimizedAndUnoptimizedMIRAgree is the optimizer's own conformance run.
+//
+// An optimization pass that changes an answer is indistinguishable from a
+// backend bug until something compares the two versions of the same program.
+// Each case is lowered twice: one copy goes through the MIR optimizer to a fixed
+// point, the other does not, and both are emitted and executed.
+func TestOptimizedAndUnoptimizedMIRAgree(t *testing.T) {
+	cases := []string{
+		`let a = 2; let b = a + 3; let result = b * 2;`,
+		`let result = 2 * 3 + 4;`,
+		`let result = 0; if (1 < 2) { result = 10; } else { result = 20; }`,
+		`let i = 0; let t = 0; while (i < 5) { t = t + i; i = i + 1; } let result = t;`,
+		`let xs = [1, 2, 3]; xs[1] = 9; let result = xs[0] + xs[1];`,
+		`let m = {"k": 1}; m["k"] = 7; let result = m["k"] + 1;`,
+	}
+
+	for _, source := range cases {
+		t.Run(source, func(t *testing.T) {
+			unoptimized := lowerForOptimizerTest(t, source)
+			optimized := lowerForOptimizerTest(t, source)
+			NewOptimizer().OptimizeProgram(optimized)
+
+			before := runLowered(t, unoptimized)
+			after := runLowered(t, optimized)
+			if before != after {
+				t.Fatalf("optimizer changed the answer: unoptimized %q, optimized %q", before, after)
+			}
+		})
+	}
+}
+
+func lowerForOptimizerTest(t *testing.T, source string) *Program {
+	t.Helper()
+
+	res := frontend.Check(source, frontend.Options{Filename: "optimizer.nil"})
+	if !res.OK {
+		t.Fatalf("source was rejected: %s", res.ErrSummary())
+	}
+	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(res.Lowered))
+	return NewLowerer().LowerHIR(optimized)
+}
+
+func runLowered(t *testing.T, prog *Program) string {
+	t.Helper()
+
+	bc, err := NewBytecodeEmitter(nil).EmitProgram(prog)
+	if err != nil {
+		t.Fatalf("bytecode generation failed: %v", err)
+	}
+	machine := vm.New(bc)
+	if err := machine.Run(); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	value, ok := machine.GlobalByName("result")
+	if !ok {
+		t.Fatal("the program left no `result` global")
+	}
+	return value.Inspect()
 }
 
 // TestMIREmitsGlobalNames is the half of the debugger contract that is cheap to

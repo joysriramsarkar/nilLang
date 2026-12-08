@@ -221,6 +221,22 @@ func NewProgram() *Program {
 	}
 }
 
+// NoteUnsupported records a construct the lowerer could not represent.
+//
+// The list is deduplicated: one task-shaped hole should read as one line in the
+// error, not once per occurrence.
+func (p *Program) NoteUnsupported(kind string) {
+	if p == nil || kind == "" {
+		return
+	}
+	for _, existing := range p.Unsupported {
+		if existing == kind {
+			return
+		}
+	}
+	p.Unsupported = append(p.Unsupported, kind)
+}
+
 func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 	switch s := stmt.(type) {
 	case *hir.TypeDeclStmt:
@@ -824,7 +840,21 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		l.emit(AggregateInst{Dest: dest, Hash: true, Elems: args})
 		return dest
 
+	case *hir.TaskExpr:
+		// A task is a closure the VM starts on another goroutine. MIR has no
+		// closure-creation instruction yet, so there is no honest lowering; the
+		// previous default silently produced `null` and the program printed it.
+		l.currentProg.NoteUnsupported("task expression (MIR has no closure-creation instruction yet)")
+		return ConstOperand{Value: nil}
+
+	case *hir.AwaitExpr:
+		l.currentProg.NoteUnsupported("await expression (MIR has no future operand yet)")
+		return ConstOperand{Value: nil}
+
 	default:
+		if l.currentProg != nil {
+			l.currentProg.NoteUnsupported(fmt.Sprintf("%T (not lowered)", expr))
+		}
 		return ConstOperand{Value: nil}
 	}
 }

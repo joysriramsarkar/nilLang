@@ -264,6 +264,10 @@ func emitLLVM(flag string) string {
 	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(res.Lowered))
 	mirProg := mir.NewLowerer().LowerHIR(optimized)
 	mir.NewOptimizer().OptimizeProgram(mirProg)
+	if len(mirProg.Unsupported) > 0 {
+		fmt.Fprintf(os.Stderr, "❌ MIR backend cannot lower: %s\n", strings.Join(mirProg.Unsupported, "; "))
+		os.Exit(1)
+	}
 
 	text, err := llvm.NewEmitter(llvm.TargetHost).Emit(mirProg)
 	if err != nil {
@@ -829,6 +833,10 @@ func buildWASM(cfg *config.ProjectConfig, projectDir string) {
 
 	mirLowerer := mir.NewLowerer()
 	mirProg := mirLowerer.LowerHIR(optProg)
+	if len(mirProg.Unsupported) > 0 {
+		fmt.Fprintf(os.Stderr, "❌ MIR backend cannot lower: %s\n", strings.Join(mirProg.Unsupported, "; "))
+		os.Exit(1)
+	}
 
 	wasmCompiler := wasm.NewCompiler()
 	mod, err := wasmCompiler.Compile(mirProg)

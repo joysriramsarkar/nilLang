@@ -368,6 +368,12 @@ type Program struct {
 	Components map[string]*ComponentDef
 	Main       *Function
 
+	// Unsupported names constructs the lowerer met but cannot represent. It is
+	// not a diagnostic yet — MIR has no diagnostic channel — but a backend that
+	// silently drops a construct is worse than one that refuses: a dropped task
+	// used to become `null` and the program printed the wrong answer.
+	Unsupported []string
+
 	// Types are the struct, enum and type-alias declarations the program made, by
 	// name.
 	//

@@ -354,6 +354,8 @@ func (e *BytecodeEmitter) storeDest(inst Instruction) error {
 		dest = i.Dest
 	case SelectInst:
 		dest = i.Dest
+	case SetIndexInst:
+		dest = i.Dest
 	case LoadVarInst:
 		// A load has a destination like any other instruction. Leaving it out is
 		// what made every temp read as nil: `_t0 = load a` put the value on the
@@ -476,6 +478,26 @@ func (e *BytecodeEmitter) emitOne(inst Instruction) error {
 			e.emitOp(code.OpHash, len(i.Elems))
 		} else {
 			e.emitOp(code.OpArray, len(i.Elems))
+		}
+
+	case SetIndexInst:
+		// OpSetIndex consumes [container, key, value] and pushes nothing. The
+		// instruction still has a destination because an assignment is an
+		// expression, so the value is loaded again afterwards. Re-emitting the
+		// operand is a load, not a re-evaluation: lowerAssignment stored a
+		// complex right-hand side in a temp before this point.
+		if err := e.emitOperand(i.Container); err != nil {
+			return err
+		}
+		if err := e.emitOperand(i.Key); err != nil {
+			return err
+		}
+		if err := e.emitOperand(i.Value); err != nil {
+			return err
+		}
+		e.emitOp(code.OpSetIndex)
+		if err := e.emitOperand(i.Value); err != nil {
+			return err
 		}
 
 	case SelectInst:

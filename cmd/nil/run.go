@@ -67,8 +67,10 @@ func cmdRun() {
 			// route WebAssembly takes. `L3.4` is about making this the only
 			// backend path; it is selectable now so the two can be compared on any
 			// program rather than only on the twenty-two the conformance test
-			// covers.
+			// covers. MIR is an execution backend, so it implies the VM: without
+			// this the flag selected a backend that was never run.
 			useMir = true
+			useVM = true
 		} else if strings.HasSuffix(arg, ".nil") || strings.HasSuffix(arg, ".nilax") {
 			targetFile = arg
 		} else if scriptName == "" && !strings.HasPrefix(arg, "-") {

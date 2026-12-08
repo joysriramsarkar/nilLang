@@ -63,10 +63,10 @@
     "mir": {
       "description": "HIR to MIR lowering into the VM.",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "tests/cross_engine_values_test.go", "limitations": "Parity is asserted for the tested corpus only. A construct absent from that corpus is unproven, not working." },
+        "language_core":         { "status": "partial",      "evidence": "compiler/mir/engines_test.go", "limitations": "Parity is asserted for the tested corpus only, now including array, hash and struct writes. task/await have no lowering yet and are recorded as unsupported, so --backend=mir refuses them instead of producing null." },
         "scope_shadowing":       { "status": "stable",       "evidence": "tests/scope_corpus_test.go — per-pass loop bindings and shadowed lets agree across backends including AOT." },
         "typed_hir":             { "status": "partial",      "limitations": "Typed HIR is the input; it is not yet the only input." },
-        "ssa_cfg_optimizer":     { "status": "partial",      "limitations": "Optimized and unoptimized output parity is required but the optimizer is not enabled everywhere, so the requirement is only partially discharged." },
+        "ssa_cfg_optimizer":     { "status": "partial",      "evidence": "compiler/mir/engines_test.go", "limitations": "Optimized and unoptimized output parity is required but the optimizer is not enabled everywhere, so the requirement is only partially discharged." },
         "bytecode_compilation":  { "status": "stable",       "evidence": "tests/cross_engine_values_test.go" }
       }
     },

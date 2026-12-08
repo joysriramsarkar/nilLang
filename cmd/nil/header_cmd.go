@@ -54,6 +54,10 @@ func writeCHeader(projectDir string, outPath string) string {
 	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(res.Lowered))
 	mirProg := mir.NewLowerer().LowerHIR(optimized)
 	mir.NewOptimizer().OptimizeProgram(mirProg)
+	if len(mirProg.Unsupported) > 0 {
+		fmt.Fprintf(os.Stderr, "❌ MIR backend cannot lower: %v\n", mirProg.Unsupported)
+		return ""
+	}
 
 	header, err := cheader.Generate(mirProg, cfg.Name)
 	if err != nil {
