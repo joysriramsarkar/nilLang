@@ -39,6 +39,30 @@ func TestLockFromDependenciesPinsInstalledPackages(t *testing.T) {
 	}
 }
 
+func TestLockFromDependenciesIncludesTransitivePackages(t *testing.T) {
+	packages := map[string]*nilpkg.InstalledPackage{
+		"alap/web": {
+			Name: "alap/web", Version: "1.0.0", Checksum: "sha256:web",
+			Dependencies: map[string]string{"std/http": "^1.0.0"},
+		},
+		"std/http": {Name: "std/http", Version: "1.3.0", Checksum: "sha256:http"},
+	}
+
+	lf, err := lockFromDependencies(
+		map[string]string{"alap/web": "^1.0.0"},
+		func(name string) (*nilpkg.InstalledPackage, error) { return packages[name], nil },
+	)
+	if err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	if len(lf.Packages) != 2 {
+		t.Fatalf("locked %d packages, want the root and its dependency", len(lf.Packages))
+	}
+	if _, ok := lf.GetPackage("std/http"); !ok {
+		t.Fatal("transitive dependency std/http is missing from nil.lock")
+	}
+}
+
 func TestLockFromDependenciesRefusesUnusablePackages(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -47,7 +71,7 @@ func TestLockFromDependenciesRefusesUnusablePackages(t *testing.T) {
 		want      string
 	}{
 		{"missing", "^0.2.0", nil, "not installed"},
-		{"exact mismatch", "0.2.0", installed("alap/web", "0.3.0", "sha256:web"), "requests 0.2.0"},
+		{"exact mismatch", "0.2.0", installed("alap/web", "0.3.0", "sha256:web"), "requires 0.2.0"},
 		{"no checksum", "^0.2.0", installed("alap/web", "0.2.1", ""), "no checksum"},
 	}
 

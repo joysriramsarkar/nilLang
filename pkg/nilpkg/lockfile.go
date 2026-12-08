@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -107,22 +106,57 @@ func (lf *Lockfile) VerifyPackageChecksum(name string, filePath string) error {
 }
 
 // CheckFrozen ensures that the lockfile satisfies the manifest without requiring updates.
-// If any manifest dependency is missing, or versions differ, it returns an error.
+//
+// It walks the whole graph, not just the direct dependencies: a locked package's
+// own requirements must exist in the lockfile too, with a checksum and a version
+// the range accepts. Checking only the manifest's first level let a transitive
+// package change while the build still called itself frozen.
 func (lf *Lockfile) CheckFrozen(manifestDeps map[string]string) error {
-	for name, reqVer := range manifestDeps {
-		locked, ok := lf.Packages[name]
+	type requirement struct {
+		name       string
+		constraint string
+		requiredBy string
+	}
+
+	queue := make([]requirement, 0, len(manifestDeps))
+	for _, name := range sortedKeys(manifestDeps) {
+		queue = append(queue, requirement{name: name, constraint: manifestDeps[name]})
+	}
+
+	verified := make(map[string]bool)
+	for len(queue) > 0 {
+		req := queue[0]
+		queue = queue[1:]
+
+		locked, ok := lf.Packages[req.name]
 		if !ok {
-			return fmt.Errorf("frozen lockfile violation: package %q is declared in manifest but missing in %s", name, LockfileName)
+			return fmt.Errorf("frozen lockfile violation: package %q is required by %s but missing in %s",
+				req.name, describeRequiredBy(req.requiredBy), LockfileName)
 		}
-
-		if reqVer != "" && reqVer != "*" && !strings.HasPrefix(reqVer, "^") && !strings.HasPrefix(reqVer, "~") {
-			if locked.Version != reqVer {
-				return fmt.Errorf("frozen lockfile violation: package %q version mismatch (manifest requests %s, lockfile specifies %s)", name, reqVer, locked.Version)
-			}
-		}
-
 		if locked.Checksum == "" {
-			return fmt.Errorf("frozen lockfile violation: package %q is missing SHA-256 integrity checksum in %s", name, LockfileName)
+			return fmt.Errorf("frozen lockfile violation: package %q is missing SHA-256 integrity checksum in %s",
+				req.name, LockfileName)
+		}
+		if !VersionSatisfies(locked.Version, req.constraint) {
+			if req.requiredBy == "" {
+				return fmt.Errorf("frozen lockfile violation: package %q version mismatch (manifest requests %s, lockfile specifies %s)",
+					req.name, displayConstraint(req.constraint), locked.Version)
+			}
+			return fmt.Errorf("frozen lockfile violation: package %q version mismatch (package %s requires %s, lockfile specifies %s)",
+				req.name, req.requiredBy, displayConstraint(req.constraint), locked.Version)
+		}
+
+		if verified[req.name] {
+			continue
+		}
+		verified[req.name] = true
+
+		for _, dep := range sortedKeys(locked.Dependencies) {
+			queue = append(queue, requirement{
+				name:       dep,
+				constraint: locked.Dependencies[dep],
+				requiredBy: req.name,
+			})
 		}
 	}
 	return nil

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"github.com/joysriramsarkar/nilLang/pkg/config"
 	"github.com/joysriramsarkar/nilLang/pkg/nilpkg"
@@ -57,37 +55,18 @@ func lockFromDependencies(
 	deps map[string]string,
 	lookup func(string) (*nilpkg.InstalledPackage, error),
 ) (*nilpkg.Lockfile, error) {
-	lf := nilpkg.NewLockfile()
-
-	names := make([]string, 0, len(deps))
-	for name := range deps {
-		names = append(names, name)
+	graph, err := nilpkg.ResolveGraph(deps, nilpkg.LookupPackage(lookup))
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(names)
 
-	for _, name := range names {
-		requested := deps[name]
-		pkg, err := lookup(name)
-		if err != nil || pkg == nil {
-			return nil, fmt.Errorf("cannot lock %q: it is not installed; install it before running `nil lock`", name)
-		}
-		if requested != "" && requested != "*" &&
-			!strings.HasPrefix(requested, "^") && !strings.HasPrefix(requested, "~") &&
-			requested != pkg.Version {
-			return nil, fmt.Errorf("cannot lock %q: nil.json requests %s but the installed version is %s", name, requested, pkg.Version)
-		}
+	lf := nilpkg.NewLockfile()
+	for _, name := range graph.Order {
+		pkg := graph.Packages[name]
 		if pkg.Checksum == "" {
 			return nil, fmt.Errorf("cannot lock %q: the installed package has no checksum", name)
 		}
-
-		lf.AddPackage(&nilpkg.LockedPackage{
-			Name:         pkg.Name,
-			Version:      pkg.Version,
-			Source:       "installed",
-			Checksum:     pkg.Checksum,
-			Dependencies: pkg.Dependencies,
-		})
+		lf.AddPackage(pkg)
 	}
-
 	return lf, nil
 }

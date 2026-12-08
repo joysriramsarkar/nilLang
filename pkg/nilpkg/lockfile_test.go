@@ -81,3 +81,37 @@ func TestLockfileIntegrityAndFrozen(t *testing.T) {
 		t.Fatal("expected CheckFrozen error on missing dependency, got nil")
 	}
 }
+
+// TestCheckFrozenWalksTransitiveDependencies covers the half a direct-only
+// check could not see: the manifest names a, a needs b, and b can drift while
+// the build still calls itself frozen.
+func TestCheckFrozenWalksTransitiveDependencies(t *testing.T) {
+	lf := NewLockfile()
+	lf.AddPackage(&LockedPackage{
+		Name:         "a",
+		Version:      "1.0.0",
+		Checksum:     "sha256:a",
+		Dependencies: map[string]string{"b": "^1.0.0"},
+	})
+	lf.AddPackage(&LockedPackage{Name: "b", Version: "1.1.0", Checksum: "sha256:b"})
+
+	roots := map[string]string{"a": "^1.0.0"}
+	if err := lf.CheckFrozen(roots); err != nil {
+		t.Fatalf("valid transitive graph refused: %v", err)
+	}
+
+	delete(lf.Packages, "b")
+	if err := lf.CheckFrozen(roots); err == nil {
+		t.Fatal("missing transitive package was accepted")
+	}
+
+	lf.AddPackage(&LockedPackage{Name: "b", Version: "1.1.0"})
+	if err := lf.CheckFrozen(roots); err == nil {
+		t.Fatal("transitive package without a checksum was accepted")
+	}
+
+	lf.AddPackage(&LockedPackage{Name: "b", Version: "2.0.0", Checksum: "sha256:b"})
+	if err := lf.CheckFrozen(roots); err == nil {
+		t.Fatal("transitive version outside the range was accepted")
+	}
+}
