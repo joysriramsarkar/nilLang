@@ -11,7 +11,7 @@ CGO_ENABLED ?= 0
 
 TARGETS = nil nilc nil-bootstrap nil-lsp nil-runner nilpkg nilpkg-server nilkey nil-contract softbusd
 
-.PHONY: all build bootstrap bootstrap-verify test contracts contracts-verify clean install uninstall release
+.PHONY: all build bootstrap bootstrap-verify test race contracts contracts-verify clean install uninstall release
 
 all: build
 
@@ -29,6 +29,10 @@ bootstrap-verify: build
 
 test:
 	$(GO) test -v ./...
+
+# The race gate: concurrency, task bookkeeping and the engines that share state.
+race:
+	$(GO) test -race -count=1 ./compiler/... ./runtime/... ./tests ./pkg/compiler/... ./pkg/bundle/... ./pkg/dap/... ./pkg/lsp/...
 
 # Regenerate the machine-readable contract bundle from the Go source of truth:
 # the capability requirement table, the signing conformance vectors and the

@@ -1,0 +1,41 @@
+name: Race Detector
+
+# The concurrency contract is only as strong as the evidence behind it. A race
+# can pass every functional test and still corrupt a shared environment, a hash,
+# or task bookkeeping. This runs the concurrency-sensitive packages under -race
+# on a schedule and on demand.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: race-detector
+  cancel-in-progress: true
+
+jobs:
+  race:
+    name: Race (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: true
+
+      - name: Run concurrency-sensitive packages under -race
+        run: |
+          go test -race -count=1 \
+            ./compiler/... \
+            ./runtime/... \
+            ./tests \
+            ./pkg/compiler/... \
+            ./pkg/bundle/... \
+            ./pkg/dap/... \
+            ./pkg/lsp/...
