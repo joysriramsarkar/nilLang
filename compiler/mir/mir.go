@@ -153,8 +153,9 @@ func (i CallInst) String() string {
 }
 
 type LoadVarInst struct {
-	Dest Operand
-	Name string
+	Dest  Operand
+	Name  string
+	Local bool
 }
 
 func (i LoadVarInst) String() string {
@@ -162,16 +163,16 @@ func (i LoadVarInst) String() string {
 }
 
 type StoreVarInst struct {
-	Name string
-	Src  Operand
+	Name  string
+	Src   Operand
+	Local bool
 }
 
 func (i StoreVarInst) String() string {
 	return fmt.Sprintf("store %s, %s", i.Name, i.Src.String())
 }
 
-// SetIndexInst is `container[key] = value`.
-//
+// SetIndexInst is `container[key] = value`.//
 // # Why it is not a StoreVarInst
 //
 // A store into a container changes the container, not the binding. `a[1] = 9` has
@@ -202,6 +203,102 @@ type SetIndexInst struct {
 func (i SetIndexInst) String() string {
 	return fmt.Sprintf("%s = set %s[%s], %s",
 		i.Dest.String(), i.Container.String(), i.Key.String(), i.Value.String())
+}
+
+// LoadFreeInst reads a captured variable from the current closure.
+type LoadFreeInst struct {
+	Dest  Operand
+	Index int
+}
+
+func (i LoadFreeInst) String() string {
+	return fmt.Sprintf("%s = getfree %d", i.Dest.String(), i.Index)
+}
+
+// StoreFreeInst writes a captured variable through the closure's cell.
+type StoreFreeInst struct {
+	Index int
+	Src   Operand
+}
+
+func (i StoreFreeInst) String() string {
+	return fmt.Sprintf("setfree %d, %s", i.Index, i.Src.String())
+}
+
+// BoxLocalInst boxes a local in place and yields the shared cell. A closure
+// captures the cell so writes are visible to the enclosing frame.
+type BoxLocalInst struct {
+	Dest Operand
+	Name string
+}
+
+func (i BoxLocalInst) String() string {
+	return fmt.Sprintf("%s = box %s", i.Dest.String(), i.Name)
+}
+
+// LoadFreeCellInst reads the raw cell of a capture, for passing it to a nested
+// closure without copying the value.
+type LoadFreeCellInst struct {
+	Dest  Operand
+	Index int
+}
+
+func (i LoadFreeCellInst) String() string {
+	return fmt.Sprintf("%s = getfreecell %d", i.Dest.String(), i.Index)
+}
+
+// ClosureInst creates a closure over the named function. Free holds the values
+// captured in declaration order; the VM wraps each in a cell.
+type ClosureInst struct {
+	Dest Operand
+	Fn   string
+	Free []Operand
+}
+
+func (i ClosureInst) String() string {
+	parts := make([]string, 0, len(i.Free))
+	for _, op := range i.Free {
+		parts = append(parts, op.String())
+	}
+	return fmt.Sprintf("%s = closure %s(%s)", i.Dest.String(), i.Fn, strings.Join(parts, ", "))
+}
+
+// TaskInst starts an asynchronous task from a zero-argument closure.
+type TaskInst struct {
+	Dest    Operand
+	Closure Operand
+}
+
+func (i TaskInst) String() string {
+	return fmt.Sprintf("%s = task %s", i.Dest.String(), i.Closure.String())
+}
+
+// AwaitInst blocks until a future settles and yields its value.
+type AwaitInst struct {
+	Dest   Operand
+	Future Operand
+}
+
+func (i AwaitInst) String() string {
+	return fmt.Sprintf("%s = await %s", i.Dest.String(), i.Future.String())
+}
+
+// CallValueInst calls a function value rather than a named global function.
+// A closure stored in a local, captured, or reached through a field can only be
+// called this way; the callee operand is evaluated first and the VM's OpCall
+// reads it from the stack.
+type CallValueInst struct {
+	Dest   Operand
+	Callee Operand
+	Args   []Operand
+}
+
+func (i CallValueInst) String() string {
+	parts := make([]string, 0, len(i.Args))
+	for _, a := range i.Args {
+		parts = append(parts, a.String())
+	}
+	return fmt.Sprintf("%s = call %s(%s)", i.Dest.String(), i.Callee.String(), strings.Join(parts, ", "))
 }
 
 // ─── TERMINATORS ────────────────────────────────────────────────────────────
@@ -263,6 +360,11 @@ type Function struct {
 	Name   string
 	Params []string
 	Blocks []*BasicBlock
+
+	// Free names the captured variables the body reads through OpGetFree.
+	// A closure is created with those values on the stack; the emitter maps
+	// each read to its index here.
+	Free []string
 
 	// IsPure carries a `pure fn` declaration to the backends for the
 	// runtime E0202 check.

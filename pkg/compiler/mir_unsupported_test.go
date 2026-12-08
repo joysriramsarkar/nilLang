@@ -1,7 +1,6 @@
 package compiler
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/joysriramsarkar/nilLang/compiler/frontend"
@@ -14,18 +13,14 @@ import (
 // compiled to `null` and the program printed the wrong answer. A refusal is not
 // support, but it is the difference between "this backend cannot run the
 // program" and "this backend ran it and lied".
-func TestCompileViaMirRefusesUnsupportedConstructs(t *testing.T) {
-	res := frontend.Check(`let f = task { return 1; }; let result = await f;`, frontend.Options{Filename: "task.nil"})
+func TestCompileViaMirSupportsClosureCapture(t *testing.T) {
+	res := frontend.Check(`fn outer() { let x = 1; let f = fn() { x = x + 1; return x; }; return f() + f(); } outer();`, frontend.Options{Filename: "closure.nil"})
 	if !res.OK {
 		t.Fatalf("source was rejected: %s", res.ErrSummary())
 	}
 
-	_, err := CompileViaMir(res.Lowered)
-	if err == nil {
-		t.Fatal("a task compiled through MIR without an error")
-	}
-	if !strings.Contains(err.Error(), "task") {
-		t.Fatalf("error does not name the unsupported construct: %v", err)
+	if _, err := CompileViaMir(res.Lowered); err != nil {
+		t.Fatalf("mutable capture was refused by MIR: %v", err)
 	}
 }
 

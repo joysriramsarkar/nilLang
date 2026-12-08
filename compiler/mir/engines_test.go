@@ -1,7 +1,6 @@
 package mir
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/joysriramsarkar/nilLang/compiler/ast"
@@ -247,27 +246,22 @@ func TestThreeEnginesAgree(t *testing.T) {
 	}
 }
 
-// TestMIRRecordsUnsupportedConstructs pins the no-silent-null rule.
-//
-// A task used to reach lowerExpression's default and become `null`: `let v =
-// await (task { return 1; });` printed null instead of 1. Reporting the construct
-// is not the same as supporting it, but it turns a wrong answer into a refusal,
-// and the refusal is what CompileViaMir surfaces.
-func TestMIRRecordsUnsupportedConstructs(t *testing.T) {
-	res := frontend.Check(`let f = task { return 1; }; let result = await f;`, frontend.Options{Filename: "task.nil"})
-	if !res.OK {
-		t.Fatalf("source was rejected: %s", res.ErrSummary())
+// TestMIRSupportsMutableCapture is the other side of the closure contract:
+// capturing a local shares a cell, so writes in the closure are visible to the
+// next call and to the enclosing frame.
+func TestMIRSupportsMutableCapture(t *testing.T) {
+	const source = `
+		fn outer() {
+			let x = 1;
+			let f = fn() { x = x + 1; return x; };
+			return f() + f();
+		}
+		let result = outer();`
+	if got := runDirect(t, source).Inspect(); got != "5" {
+		t.Fatalf("direct engine answered %q, want 5", got)
 	}
-
-	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(res.Lowered))
-	prog := NewLowerer().LowerHIR(optimized)
-
-	joined := strings.Join(prog.Unsupported, " ")
-	if !strings.Contains(joined, "task") {
-		t.Fatalf("task expression was not recorded as unsupported: %v", prog.Unsupported)
-	}
-	if !strings.Contains(joined, "await") {
-		t.Fatalf("await expression was not recorded as unsupported: %v", prog.Unsupported)
+	if got := runMir(t, source).Inspect(); got != "5" {
+		t.Fatalf("MIR answered %q, want 5", got)
 	}
 }
 

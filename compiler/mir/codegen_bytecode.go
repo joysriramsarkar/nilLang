@@ -59,6 +59,8 @@ type BytecodeEmitter struct {
 
 	// temps maps a MIR temporary name to the slot holding it.
 	temps map[string]int
+	// functionIndex maps a MIR function name to its constant slot, for closures.
+	functionIndex map[string]int
 	// nextLabel numbers the forward-jump destinations a select needs.
 	nextLabel int
 }
@@ -107,6 +109,9 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 	if prog.Main == nil {
 		return nil, fmt.Errorf("MIR program has no main function")
 	}
+	if e.functionIndex == nil {
+		e.functionIndex = make(map[string]int)
+	}
 
 	// Predeclare top-level bindings before emitting functions. A function body
 	// may read a global that main stores; functions are emitted first, so without
@@ -133,18 +138,25 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 	}
 	sort.Strings(functionNames)
 
+	// Pass A: define every function name and reserve its constant slot before
+	// any body is emitted. A closure may reference a function that sorts later;
+	// reserving slots first gives every OpClosure a stable index.
+	compiledFns := make(map[string]*object.CompiledFunction, len(functionNames))
+	for _, name := range functionNames {
+		e.symbolTable.Define(name)
+		compiled := &object.CompiledFunction{Name: name}
+		compiledFns[name] = compiled
+		e.functionIndex[name] = e.addConstant(compiled)
+	}
+
+	// Pass B: emit each body into its reserved function object.
 	for _, name := range functionNames {
 		fn := prog.Functions[name]
-		// Define the function's own name before emitting its body. A recursive
-		// call resolves through the enclosing symbol table; defining the name
-		// afterwards made `fn fact(n) { ... fact(n-1) ... }` fail with
-		// "undefined function fact in MIR call".
-		sym := e.symbolTable.Define(name)
-
 		subEmitter := &BytecodeEmitter{
-			constants:    e.constants,
-			symbolTable:  compiler.NewEnclosedSymbolTable(e.symbolTable),
-			instructions: code.Instructions{},
+			constants:     e.constants,
+			symbolTable:   compiler.NewEnclosedSymbolTable(e.symbolTable),
+			instructions:  code.Instructions{},
+			functionIndex: e.functionIndex,
 		}
 		for _, param := range fn.Params {
 			subEmitter.symbolTable.Define(param)
@@ -154,20 +166,24 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 			return nil, err
 		}
 
-		compiledFn := &object.CompiledFunction{
-			Instructions:  subEmitter.instructions,
-			NumLocals:     subEmitter.symbolTable.NumDefinitions(),
-			NumParameters: len(fn.Params),
-			Name:          fn.Name,
-			IsPure:        fn.IsPure,
-		}
+		compiled := compiledFns[name]
+		compiled.Instructions = subEmitter.instructions
+		compiled.NumLocals = subEmitter.symbolTable.NumDefinitions()
+		compiled.NumParameters = len(fn.Params)
+		compiled.Name = fn.Name
+		compiled.IsPure = fn.IsPure
 
 		e.constants = subEmitter.constants
-		fnIdx := e.addConstant(compiledFn)
-		if sym.Scope == compiler.GlobalScope {
-			e.emitOp(code.OpClosure, fnIdx, 0)
-			e.emitOp(code.OpSetGlobal, sym.Index)
+	}
+
+	// Pass C: install each top-level function's closure in its global slot.
+	for _, name := range functionNames {
+		sym, ok := e.symbolTable.Resolve(name)
+		if !ok || sym.Scope != compiler.GlobalScope {
+			continue
 		}
+		e.emitOp(code.OpClosure, e.functionIndex[name], 0)
+		e.emitOp(code.OpSetGlobal, sym.Index)
 	}
 
 	// Step 2: Emit main function blocks with jump backpatching
@@ -387,6 +403,20 @@ func (e *BytecodeEmitter) storeDest(inst Instruction) error {
 		dest = i.Dest
 	case SetIndexInst:
 		dest = i.Dest
+	case LoadFreeInst:
+		dest = i.Dest
+	case ClosureInst:
+		dest = i.Dest
+	case TaskInst:
+		dest = i.Dest
+	case AwaitInst:
+		dest = i.Dest
+	case CallValueInst:
+		dest = i.Dest
+	case BoxLocalInst:
+		dest = i.Dest
+	case LoadFreeCellInst:
+		dest = i.Dest
 	case LoadVarInst:
 		// A load has a destination like any other instruction. Leaving it out is
 		// what made every temp read as nil: `_t0 = load a` put the value on the
@@ -422,6 +452,11 @@ func (e *BytecodeEmitter) emitOne(inst Instruction) error {
 		if err := e.emitOperand(i.Src); err != nil {
 			return err
 		}
+		if i.Local {
+			sym := e.symbolTable.Define(i.Name)
+			e.emitOp(code.OpSetLocal, sym.Index)
+			break
+		}
 		sym, ok := e.symbolTable.Resolve(i.Name)
 		if !ok {
 			sym = e.symbolTable.Define(i.Name)
@@ -433,6 +468,11 @@ func (e *BytecodeEmitter) emitOne(inst Instruction) error {
 		}
 
 	case LoadVarInst:
+		if i.Local {
+			sym := e.symbolTable.Define(i.Name)
+			e.emitOp(code.OpGetLocal, sym.Index)
+			break
+		}
 		sym, ok := e.symbolTable.Resolve(i.Name)
 		if !ok {
 			sym = e.symbolTable.Define(i.Name)
@@ -530,6 +570,57 @@ func (e *BytecodeEmitter) emitOne(inst Instruction) error {
 		if err := e.emitOperand(i.Value); err != nil {
 			return err
 		}
+
+	case LoadFreeInst:
+		e.emitOp(code.OpGetFree, i.Index)
+
+	case StoreFreeInst:
+		if err := e.emitOperand(i.Src); err != nil {
+			return err
+		}
+		e.emitOp(code.OpSetFree, i.Index)
+
+	case BoxLocalInst:
+		sym := e.symbolTable.Define(i.Name)
+		e.emitOp(code.OpBoxLocal, sym.Index)
+
+	case LoadFreeCellInst:
+		e.emitOp(code.OpGetFreeCell, i.Index)
+
+	case ClosureInst:
+		for _, free := range i.Free {
+			if err := e.emitOperand(free); err != nil {
+				return err
+			}
+		}
+		fnIdx, ok := e.functionIndex[i.Fn]
+		if !ok {
+			return fmt.Errorf("closure references unknown function %q", i.Fn)
+		}
+		e.emitOp(code.OpClosure, fnIdx, len(i.Free))
+
+	case TaskInst:
+		if err := e.emitOperand(i.Closure); err != nil {
+			return err
+		}
+		e.emitOp(code.OpTask)
+
+	case AwaitInst:
+		if err := e.emitOperand(i.Future); err != nil {
+			return err
+		}
+		e.emitOp(code.OpAwait)
+
+	case CallValueInst:
+		if err := e.emitOperand(i.Callee); err != nil {
+			return err
+		}
+		for _, arg := range i.Args {
+			if err := e.emitOperand(arg); err != nil {
+				return err
+			}
+		}
+		e.emitOp(code.OpCall, len(i.Args))
 
 	case SelectInst:
 		if err := e.emitSelect(i); err != nil {

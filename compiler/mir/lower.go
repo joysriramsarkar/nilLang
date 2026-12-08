@@ -39,6 +39,15 @@ type Lowerer struct {
 	// and `continue` their targets; without it HIR's LoopControlStmt reached the
 	// default and was dropped, so a loop with a break ran every iteration.
 	loops []mirLoop
+
+	// free maps a captured name to its index in the current function's Free
+	// list. A read of one becomes OpGetFree rather than a local/global load.
+	free map[string]int
+
+	// aliases maps a local binding to the function it was assigned from, so
+	// `let f = one; f(1)` stays a direct call. LLVM/AOT have no indirect call
+	// representation yet; resolving the alias keeps that path working.
+	aliases map[string]string
 }
 
 type mirLoop struct {
@@ -74,6 +83,31 @@ func (l *Lowerer) lookup(name string) (string, bool) {
 	for i := len(l.scopes) - 1; i >= 0; i-- {
 		if v, ok := l.scopes[i][name]; ok {
 			return v, true
+		}
+	}
+	return "", false
+}
+
+// localScope reports whether the current function's variables are locals rather
+// than the program's globals. Main's bindings live in globals; a function's do
+// not, even when a global shares the spelling.
+func (l *Lowerer) localScope() bool {
+	return l.currentFn != nil && l.currentFn.Name != "main"
+}
+
+// functionAlias reports the function a binding was assigned from, allowing
+// `let f = one; f(1)` to stay a direct call on backends without indirect calls.
+func (l *Lowerer) functionAlias(expr hir.Expression) (string, bool) {
+	switch e := expr.(type) {
+	case *hir.VarRef:
+		if _, ok := l.currentProg.Functions[e.Name]; ok {
+			return e.Name, true
+		}
+	case *hir.FnLit:
+		if e.Name != "" {
+			if _, ok := l.currentProg.Functions[e.Name]; ok {
+				return e.Name, true
+			}
 		}
 	}
 	return "", false
@@ -310,7 +344,14 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 
 	case *hir.LetStmt:
 		valOp := l.lowerExpression(s.Value)
-		l.emit(StoreVarInst{Name: l.declare(s.Name), Src: valOp})
+		declared := l.declare(s.Name)
+		l.emit(StoreVarInst{Name: declared, Src: valOp, Local: l.localScope()})
+		if fnName, ok := l.functionAlias(s.Value); ok {
+			if l.aliases == nil {
+				l.aliases = make(map[string]string)
+			}
+			l.aliases[declared] = fnName
+		}
 
 	case *hir.BlockStmt:
 		// A block is a scope: lets inside shadow instead of overwriting,
@@ -494,7 +535,9 @@ func (l *Lowerer) lowerAssignment(s *hir.AssignStmt) {
 		// binding — never a stale slot. Unmapped names keep their spelling
 		// (parameters and globals the backend resolves itself).
 		if v, ok := l.lookup(target.Name); ok {
-			l.emit(StoreVarInst{Name: v, Src: value})
+			l.emit(StoreVarInst{Name: v, Src: value, Local: l.localScope()})
+		} else if idx, ok := l.free[target.Name]; ok {
+			l.emit(StoreFreeInst{Index: idx, Src: value})
 		} else {
 			l.emit(StoreVarInst{Name: target.Name, Src: value})
 		}
@@ -633,6 +676,20 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		return ConstOperand{Value: nil}
 
 	case *hir.VarRef:
+		// A local binding shadows a captured name of the same spelling.
+		if v, ok := l.lookup(e.Name); ok {
+			t := l.newTemp()
+			l.emit(LoadVarInst{Dest: t, Name: v, Local: l.localScope()})
+			return t
+		}
+
+		// A captured name reads through the closure's free list.
+		if idx, ok := l.free[e.Name]; ok {
+			t := l.newTemp()
+			l.emit(LoadFreeInst{Dest: t, Index: idx})
+			return t
+		}
+
 		// A name that is a *function* is a value referring to that function, not a
 		// slot to read.
 		//
@@ -650,14 +707,7 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 			return VarOperand{Name: e.Name}
 		}
 
-		// A shadowed name reads its current version; anything else keeps its
-		// spelling for the backend to resolve (parameters, globals).
-		if v, ok := l.lookup(e.Name); ok {
-			t := l.newTemp()
-			l.emit(LoadVarInst{Dest: t, Name: v})
-			return t
-		}
-
+		// Anything else keeps its spelling for the backend to resolve (globals).
 		t := l.newTemp()
 		l.emit(LoadVarInst{Dest: t, Name: e.Name})
 		return t
@@ -749,20 +799,43 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		return dest
 
 	case *hir.CallExpr:
+		// A call through a local or captured function value needs the callee on
+		// the stack; a direct call to a named function or builtin stays a
+		// CallInst so the emitter can resolve it through the symbol table.
+		direct := false
 		calleeName := ""
 		if v, ok := e.Callee.(*hir.VarRef); ok {
+			_, local := l.lookup(v.Name)
+			_, captured := l.free[v.Name]
+			direct = !local && !captured
 			calleeName = v.Name
-		} else if e.Callee != nil {
-			calleeName = e.Callee.String()
+			if !direct {
+				if alias, ok := l.aliases[v.Name]; ok {
+					direct = true
+					calleeName = alias
+				}
+			}
 		}
+
 		var args []Operand
 		for _, a := range e.Args {
 			args = append(args, l.lowerExpression(a))
 		}
 		dest := l.newTemp()
-		l.emit(CallInst{
+
+		if direct {
+			l.emit(CallInst{
+				Dest:   dest,
+				Callee: calleeName,
+				Args:   args,
+			})
+			return dest
+		}
+
+		callee := l.lowerExpression(e.Callee)
+		l.emit(CallValueInst{
 			Dest:   dest,
-			Callee: calleeName,
+			Callee: callee,
 			Args:   args,
 		})
 		return dest
@@ -778,19 +851,8 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		// each other, so a collision gets a counter suffix — but a collision is
 		// rare enough that the common case should stay readable in the MIR dump.
 		fnName := e.Name
-		if l.currentFn != nil && l.currentFn.Name != "main" {
-			// A nested `fn` captures the enclosing function's locals. MIR has
-			// no closure representation, so it would have been emitted as a
-			// top-level function with no access to them.
-			l.currentProg.NoteUnsupported("nested function/closure")
-			return ConstOperand{Value: nil}
-		}
-		if fnName == "" {
-			// A closure needs a closure-creation instruction and a free-variable
-			// capture list. MIR has neither, so the value would have been a name
-			// with nothing behind it. Refuse instead of lowering to null.
-			l.currentProg.NoteUnsupported("anonymous function/closure")
-			return ConstOperand{Value: nil}
+		if e.Name == "" || (l.currentFn != nil && l.currentFn.Name != "main") {
+			return l.lowerClosure(e)
 		}
 		if _, taken := l.currentProg.Functions[fnName]; taken {
 			fnName = fmt.Sprintf("%s$%d", e.Name, l.tempCounter)
@@ -826,10 +888,13 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 
 		prevFn := l.currentFn
 		prevBB := l.currentBlock
-		prevDepth := len(l.scopes)
+		prevScopes := l.scopes
 
 		l.currentFn = fn
 		l.currentBlock = l.newBlock("bb_entry")
+		// See lowerClosureBody: a function body must not see the enclosing
+		// function's locals as if they were its own.
+		l.scopes = nil
 		l.pushScope()
 		for _, p := range fn.Params {
 			l.bind(p)
@@ -859,9 +924,18 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		l.currentFn = prevFn
 		l.currentBlock = prevBB
 		l.lastStatement = outerStatement
-		l.scopes = l.scopes[:prevDepth]
+		l.scopes = prevScopes
 
 		return VarOperand{Name: fnName}
+
+	case *hir.TaskExpr:
+		return l.lowerTask(e)
+
+	case *hir.AwaitExpr:
+		future := l.lowerExpression(e.Future)
+		dest := l.newTemp()
+		l.emit(AwaitInst{Dest: dest, Future: future})
+		return dest
 
 	case *hir.ListLit:
 		var elems []Operand
@@ -906,17 +980,6 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		dest := l.newTemp()
 		l.emit(AggregateInst{Dest: dest, Hash: true, Elems: args})
 		return dest
-
-	case *hir.TaskExpr:
-		// A task is a closure the VM starts on another goroutine. MIR has no
-		// closure-creation instruction yet, so there is no honest lowering; the
-		// previous default silently produced `null` and the program printed it.
-		l.currentProg.NoteUnsupported("task expression (MIR has no closure-creation instruction yet)")
-		return ConstOperand{Value: nil}
-
-	case *hir.AwaitExpr:
-		l.currentProg.NoteUnsupported("await expression (MIR has no future operand yet)")
-		return ConstOperand{Value: nil}
 
 	default:
 		if l.currentProg != nil {
