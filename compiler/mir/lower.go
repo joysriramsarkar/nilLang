@@ -675,46 +675,67 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		return dest
 
 	case *hir.BlockExpr:
-		// A block's value is its last expression. Lowering it in statement
-		// position and returning the last statement's destination is what makes
-		// `let x = v; body` behave like the two statements it actually is, rather
-		// than becoming a construct of its own that only its producer understands.
+		// A block's value is its last expression; every earlier statement still
+		// runs. Skipping *all* expression statements in the first pass dropped the
+		// side effects before the value, and a match arm's `let x = pattern`
+		// binding looked like it had never happened.
 		if len(e.Statements) == 0 {
 			l.emit(AssignInst{Dest: l.newTemp(), Src: ConstOperand{Value: nil}})
 			return l.lastDestination()
 		}
+
 		l.pushScope()
-		for _, st := range e.Statements {
-			if _, isExpr := st.(*hir.ExprStmt); isExpr {
-				continue
+		lastIndex := len(e.Statements) - 1
+		for i, st := range e.Statements {
+			if i == lastIndex {
+				if _, isExpr := st.(*hir.ExprStmt); isExpr {
+					continue
+				}
 			}
 			l.lowerStatement(st)
 		}
-		// The value expression reads block bindings, so it lowers before the
-		// scope closes; otherwise a shadowed name would resolve outside.
-		for i := len(e.Statements) - 1; i >= 0; i-- {
-			if st, isExpr := e.Statements[i].(*hir.ExprStmt); isExpr {
-				dest := l.lowerExpression(st.Expr)
-				l.popScope()
-				l.emit(AssignInst{Dest: l.newTemp(), Src: dest})
-				return l.lastDestination()
-			}
+
+		var value Operand = ConstOperand{Value: nil}
+		if st, isExpr := e.Statements[lastIndex].(*hir.ExprStmt); isExpr {
+			// The value expression reads block bindings, so it lowers before the
+			// scope closes; otherwise a shadowed name would resolve outside.
+			value = l.lowerExpression(st.Expr)
 		}
 		l.popScope()
-		l.emit(AssignInst{Dest: l.newTemp(), Src: ConstOperand{Value: nil}})
-		return l.lastDestination()
+
+		dest := l.newTemp()
+		l.emit(AssignInst{Dest: dest, Src: value})
+		return dest
 
 	case *hir.IfExpr:
+		// An if-expression is control flow, not a pure select. Lowering both
+		// arms before the SelectInst ran both of them: `a?.name` computed the
+		// field access even when the receiver was null, so the guard did not
+		// guard anything. Each arm gets its own block and writes the same
+		// destination temp.
 		cond := l.lowerExpression(e.Condition)
-		whenTrue := l.lowerExpression(e.WhenTrue)
-		whenFalse := l.lowerExpression(e.WhenFalse)
+		thenBB := l.newBlock("bb_ifexpr_then")
+		elseBB := l.newBlock("bb_ifexpr_else")
+		mergeBB := l.newBlock("bb_ifexpr_merge")
 		dest := l.newTemp()
-		l.emit(SelectInst{
-			Dest:  dest,
-			Cond:  cond,
-			True:  whenTrue,
-			False: whenFalse,
+
+		l.terminate(BranchTerminator{
+			Cond:        cond,
+			TrueTarget:  thenBB.ID,
+			FalseTarget: elseBB.ID,
 		})
+
+		l.currentBlock = thenBB
+		trueValue := l.lowerExpression(e.WhenTrue)
+		l.emit(AssignInst{Dest: dest, Src: trueValue})
+		l.terminate(JumpTerminator{Target: mergeBB.ID})
+
+		l.currentBlock = elseBB
+		falseValue := l.lowerExpression(e.WhenFalse)
+		l.emit(AssignInst{Dest: dest, Src: falseValue})
+		l.terminate(JumpTerminator{Target: mergeBB.ID})
+
+		l.currentBlock = mergeBB
 		return dest
 
 	case *hir.UnaryExpr:
@@ -757,6 +778,13 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		// each other, so a collision gets a counter suffix — but a collision is
 		// rare enough that the common case should stay readable in the MIR dump.
 		fnName := e.Name
+		if l.currentFn != nil && l.currentFn.Name != "main" {
+			// A nested `fn` captures the enclosing function's locals. MIR has
+			// no closure representation, so it would have been emitted as a
+			// top-level function with no access to them.
+			l.currentProg.NoteUnsupported("nested function/closure")
+			return ConstOperand{Value: nil}
+		}
 		if fnName == "" {
 			// A closure needs a closure-creation instruction and a free-variable
 			// capture list. MIR has neither, so the value would have been a name

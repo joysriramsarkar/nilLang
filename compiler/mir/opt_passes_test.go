@@ -51,17 +51,14 @@ func optimisedOf(t *testing.T, source string) *Program {
 //
 // A branch whose condition is a literal has one answer. Leaving it as a runtime
 // test makes the VM execute two arm-ends and a conditional jump to find out
-// something the IR already said.
-//
-// The condition is looked up as a *literal operand* rather than by matching the
-// printed text: a select lowers into an instruction, not a block terminator, so
-// there is no branch to find in the CFG — and a test that reached for one would be
-// asserting on the lowering's shape rather than on the optimiser.
+// something the IR already said. Depending on how much the fixed-point pass
+// removes, the decision may survive as a constant branch or the whole block may
+// fold away; either way no testable condition may remain.
 func TestBranchWithAKnownConditionIsDecided(t *testing.T) {
 	prog := optimisedOf(t, `let result = if (true) { 1 } else { 2 };`)
 
-	if got := selectConditionText(prog); got != "true" {
-		t.Errorf("select condition is %q, want %q — a known condition was left for the VM to test", got, "true")
+	if hasUndecidedBranch(prog) {
+		t.Errorf("a known condition was left for the VM to test:\n%s", prog.String())
 	}
 }
 
@@ -345,14 +342,26 @@ func runOptimised(t *testing.T, bc *compiler.Bytecode) int64 {
 	return integer.Value
 }
 
-// selectConditionText renders the first select's condition in a program.
-func selectConditionText(prog *Program) string {
+// hasUndecidedBranch reports whether any conditional test survives in the
+// program. Both a SelectInst and a branch on a non-constant operand mean the VM
+// still has to decide something the optimiser could have decided.
+func hasUndecidedBranch(prog *Program) bool {
+	if prog == nil || prog.Main == nil {
+		return false
+	}
 	for _, block := range prog.Main.Blocks {
 		for _, inst := range block.Instructions {
-			if selectInst, ok := inst.(SelectInst); ok {
-				return selectInst.Cond.String()
+			if _, ok := inst.(SelectInst); ok {
+				return true
 			}
 		}
+		branch, ok := block.Terminator.(BranchTerminator)
+		if !ok {
+			continue
+		}
+		if _, isLiteral := branch.Cond.(ConstOperand); !isLiteral {
+			return true
+		}
 	}
-	return ""
+	return false
 }

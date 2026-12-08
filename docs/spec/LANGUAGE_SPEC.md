@@ -425,7 +425,7 @@ Every backend consumes the lowered program, and the MIR path is `AST → HIR →
 
 Two more were fixed after that list was written. `SetIndexInst` was lowered but never emitted, so `xs[0] = 9` and `p.x = 9` ran and left the container untouched. `break` and `continue` were lowered away, and a recursive function could not resolve its own name; both now lower correctly. An expression the lowerer does not know no longer becomes `null`: the MIR program records it and `CompileViaMir` refuses it.
 
-`tests/conformance/mir_parity_test.go` runs the whole corpus through the AST compiler and the MIR path. It compares 237 programs, refuses 12 that need closure/task lowering, and records 27 known value mismatches as a ratchet. Those 27 — match lowering, `while let`, safe access and globals read inside functions — are the remaining work before MIR can be called authoritative.
+`tests/conformance/mir_parity_test.go` runs the whole corpus through the AST compiler and the MIR path. 232 programs agree; 17 are refused because they need closure or task lowering. There is no allow-list of known value mismatches left: a program MIR chooses to lower must match the AST compiler, and one it cannot lower fails loudly.
 
 **The MIR path is selectable, not the default.** Those six are the language's core. Modules, imports, `task`/`await`, components and capabilities have not been through the comparison, and swapping a shipped path for a partly-verified one is a worse trade than the duplication `L3.4` set out to remove. Promoting it is gated on conformance over the whole suite.
 

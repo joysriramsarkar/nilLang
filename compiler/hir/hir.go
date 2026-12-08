@@ -201,8 +201,35 @@ func blockValue(b *BlockStmt) Expression {
 		if st.Value != nil {
 			return st.Value
 		}
+	case *IfStmt:
+		// An `else if` chain is a statement in the alternative block, but the
+		// enclosing construct is an expression that needs its value. Without
+		// this case the chain's tail read as NullLit, so a `match` lowered to
+		// `_t = cond ? "one" : <nil>` and never reached the later arms.
+		return &IfExpr{
+			Condition: st.Condition,
+			WhenTrue:  blockExpression(st.Consequence),
+			WhenFalse: blockExpression(st.Alternative),
+			ExprType:  types.Any,
+		}
 	}
 	return &NullLit{}
+}
+
+// blockExpression turns a block used in value position into an expression.
+//
+// A single expression (or a single nested if) can stand on its own. A block with
+// bindings cannot: `match v { x => x * 2 }` lowers to `let x = v; x * 2`, and
+// keeping only the last expression lost the binding, so MIR read an undefined
+// `x`. `BlockExpr` carries the whole statement list.
+func blockExpression(b *BlockStmt) Expression {
+	if b == nil || len(b.Statements) == 0 {
+		return &NullLit{}
+	}
+	if len(b.Statements) == 1 {
+		return blockValue(b)
+	}
+	return &BlockExpr{Statements: b.Statements}
 }
 
 // BlockExpr is a block used where a value is expected.

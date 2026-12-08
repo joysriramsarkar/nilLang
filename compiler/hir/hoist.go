@@ -224,6 +224,50 @@ func writtenNamesOf(stmt Statement) map[string]bool {
 		if name, ok := s.VarName(); ok {
 			written[name] = true
 		}
+	case *BlockStmt:
+		for name := range writtenNames(s) {
+			written[name] = true
+		}
+	case *IfStmt:
+		for name := range writtenNames(s.Consequence) {
+			written[name] = true
+		}
+		if s.Alternative != nil {
+			for name := range writtenNames(s.Alternative) {
+				written[name] = true
+			}
+		}
+	case *WhileStmt:
+		for _, hoisted := range s.PreLoop {
+			for name := range writtenNamesOf(hoisted) {
+				written[name] = true
+			}
+		}
+		if s.Body != nil {
+			for name := range writtenNames(s.Body) {
+				written[name] = true
+			}
+		}
+	}
+	return written
+}
+
+// writtenNames is every name the block assigns to, including writes inside
+// nested blocks, `if` arms and loops.
+//
+// It used to inspect only the block's immediate statements. A `while let` body
+// wraps the original body in a nested block, so `i = i + 1` was invisible; the
+// binding `let x = xs[i]` then looked loop-invariant and was hoisted, and every
+// iteration read element zero.
+func writtenNames(block *BlockStmt) map[string]bool {
+	written := make(map[string]bool)
+	if block == nil {
+		return written
+	}
+	for _, stmt := range block.Statements {
+		for name := range writtenNamesOf(stmt) {
+			written[name] = true
+		}
 	}
 	return written
 }
@@ -240,23 +284,6 @@ func hoistDeclarations(stmts []Statement) []Statement {
 	out := make([]Statement, 0, len(stmts))
 	out = append(out, stmts...)
 	return out
-}
-
-// writtenNames is every name the block assigns to.
-func writtenNames(block *BlockStmt) map[string]bool {
-	written := make(map[string]bool)
-	for _, stmt := range block.Statements {
-		switch s := stmt.(type) {
-		case *LetStmt:
-			written[s.Name] = true
-		case *AssignStmt:
-			// As above: a container write is not a variable write.
-			if name, ok := s.VarName(); ok {
-				written[name] = true
-			}
-		}
-	}
-	return written
 }
 
 // freeNames is every identifier an expression reads.

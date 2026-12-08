@@ -63,7 +63,7 @@
     "mir": {
       "description": "HIR to MIR lowering into the VM.",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "Parity is asserted for the tested corpus. Container writes, break/continue and recursive calls are fixed; task/await and closures are refused explicitly, and 27 known value mismatches (match lowering, while-let, safe access, globals-in-functions) are recorded as a ratchet in tests/conformance/mir_parity_test.go." },
+        "language_core":         { "status": "partial",      "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "232 of the conformance corpus programs produce the same answer through AST bytecode and MIR; container writes, break/continue, recursion, match, while-let, safe access and function globals now agree. The remaining 17 need closures or task/await lowering and are refused explicitly, so an authoritative switch is blocked on those two constructs." },
         "scope_shadowing":       { "status": "stable",       "evidence": "tests/scope_corpus_test.go — per-pass loop bindings and shadowed lets agree across backends including AOT." },
         "typed_hir":             { "status": "partial",      "limitations": "Typed HIR is the input; it is not yet the only input." },
         "ssa_cfg_optimizer":     { "status": "partial",      "evidence": "compiler/mir/engines_test.go", "limitations": "Optimized and unoptimized output parity is required but the optimizer is not enabled everywhere, so the requirement is only partially discharged." },

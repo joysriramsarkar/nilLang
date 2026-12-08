@@ -570,10 +570,10 @@ func (l *Lowerer) lowerExpression(expr ast.Expression) Expression {
 			alt = l.lowerBlock(e.Alternative)
 		}
 
-		whenTrue := blockValue(conseq)
+		whenTrue := blockExpression(conseq)
 		var whenFalse Expression = &NullLit{}
 		if alt != nil {
-			whenFalse = blockValue(alt)
+			whenFalse = blockExpression(alt)
 		}
 
 		return &IfExpr{

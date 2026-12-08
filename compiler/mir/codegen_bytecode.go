@@ -3,6 +3,7 @@ package mir
 import (
 	"encoding/binary"
 	"fmt"
+	"sort"
 
 	"github.com/joysriramsarkar/nilLang/compiler/code"
 	"github.com/joysriramsarkar/nilLang/compiler/compiler"
@@ -107,8 +108,33 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 		return nil, fmt.Errorf("MIR program has no main function")
 	}
 
-	// Step 1: Emit any standalone functions into constants
-	for name, fn := range prog.Functions {
+	// Predeclare top-level bindings before emitting functions. A function body
+	// may read a global that main stores; functions are emitted first, so without
+	// this the read defined a *local* slot and found nothing.
+	for _, block := range prog.Main.Blocks {
+		for _, inst := range block.Instructions {
+			switch i := inst.(type) {
+			case StoreVarInst:
+				e.symbolTable.Define(i.Name)
+			case LoadVarInst:
+				e.symbolTable.Define(i.Name)
+			}
+		}
+	}
+
+	// Step 1: Emit any standalone functions into constants.
+	//
+	// Ordered by name, not by map iteration: two functions that refer to each
+	// other must be emitted in the same order on every build, or a program's
+	// answer depends on Go's map seed.
+	functionNames := make([]string, 0, len(prog.Functions))
+	for name := range prog.Functions {
+		functionNames = append(functionNames, name)
+	}
+	sort.Strings(functionNames)
+
+	for _, name := range functionNames {
+		fn := prog.Functions[name]
 		// Define the function's own name before emitting its body. A recursive
 		// call resolves through the enclosing symbol table; defining the name
 		// afterwards made `fn fact(n) { ... fact(n-1) ... }` fail with
