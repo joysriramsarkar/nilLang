@@ -215,7 +215,8 @@ nil build
 নির্ভরতাগুলো পিন করতে (ইনস্টল করা প্যাকেজ বা local registry index থেকে exact version + checksum):
 
 ```bash
-nil lock            # nil.lock তৈরি করে
+nil lock            # nil.lock তৈরি করে (installed → local registry index)
+nil lock --registry=https://registry.nilang.dev   # remote registry থেকেও resolve করে
 nil build --frozen  # lockfile না মিললে বিল্ড বন্ধ করে
 ```
 

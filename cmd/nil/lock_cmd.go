@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/joysriramsarkar/nilLang/pkg/config"
 	"github.com/joysriramsarkar/nilLang/pkg/nilpkg"
@@ -39,7 +40,19 @@ func cmdLock() {
 		os.Exit(1)
 	}
 
-	lf, err := lockFromDependencies(cfg.Dependencies, nilpkg.CompositeLookup(db, registry))
+	remoteURL := ""
+	for _, arg := range os.Args[2:] {
+		if strings.HasPrefix(arg, "--registry=") {
+			remoteURL = strings.TrimPrefix(arg, "--registry=")
+		}
+	}
+
+	lookup := nilpkg.CompositeLookup(db, registry)
+	if remoteURL != "" {
+		lookup = nilpkg.ChainLookup(lookup, nilpkg.NewRemoteRegistry(remoteURL).Lookup)
+	}
+
+	lf, err := lockFromDependencies(cfg.Dependencies, lookup)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
 		os.Exit(1)
