@@ -2,6 +2,7 @@ package hir
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/joysriramsarkar/nilLang/compiler/ast"
@@ -10,6 +11,9 @@ import (
 
 type Lowerer struct {
 	symbols map[string]types.Type
+
+	// lines is the line table being built for the program.
+	lines map[Statement]int
 
 	// exported records the visibility each declaration was written with.
 	exported map[string]ast.Visibility
@@ -85,7 +89,9 @@ func structTypeOf(decl *TypeDeclStmt) types.Type {
 func (l *Lowerer) LowerProgram(prog *ast.Program) *Program {
 	hp := &Program{
 		Statements: []Statement{},
+		Lines:      make(map[Statement]int),
 	}
+	l.lines = hp.Lines
 	for _, s := range prog.Statements {
 		if app, ok := s.(*ast.AppStatement); ok {
 			if app.Body != nil {
@@ -105,6 +111,43 @@ func (l *Lowerer) LowerProgram(prog *ast.Program) *Program {
 }
 
 func (l *Lowerer) lowerStatement(stmt ast.Statement) Statement {
+	line := astStatementLine(stmt)
+	lowered := l.lowerStatementInner(stmt)
+	if lowered != nil && line > 0 {
+		if l.lines == nil {
+			l.lines = make(map[Statement]int)
+		}
+		l.lines[lowered] = line
+	}
+	return lowered
+}
+
+// astStatementLine reads the line a statement's token carries. Reflection is
+// used because every AST statement has a Token field but no interface method for
+// it; a type switch would have to be updated for every new statement kind.
+func astStatementLine(stmt ast.Statement) int {
+	if stmt == nil {
+		return 0
+	}
+	v := reflect.ValueOf(stmt)
+	if v.Kind() == reflect.Ptr {
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return 0
+	}
+	tok := v.FieldByName("Token")
+	if !tok.IsValid() || tok.Kind() != reflect.Struct {
+		return 0
+	}
+	line := tok.FieldByName("Line")
+	if !line.IsValid() || !line.CanInt() {
+		return 0
+	}
+	return int(line.Int())
+}
+
+func (l *Lowerer) lowerStatementInner(stmt ast.Statement) Statement {
 	switch s := stmt.(type) {
 	case *ast.LetStatement:
 		val := l.lowerExpression(s.Value)

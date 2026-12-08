@@ -48,6 +48,11 @@ type Lowerer struct {
 	// `let f = one; f(1)` stays a direct call. LLVM/AOT have no indirect call
 	// representation yet; resolving the alias keeps that path working.
 	aliases map[string]string
+
+	// lines is the HIR statement line table and currentLine is the line the
+	// instructions currently being emitted belong to.
+	lines       map[hir.Statement]int
+	currentLine int
 }
 
 type mirLoop struct {
@@ -152,6 +157,9 @@ func (l *Lowerer) newBlock(name string) *BasicBlock {
 func (l *Lowerer) emit(inst Instruction) {
 	if l.currentBlock != nil {
 		l.currentBlock.Instructions = append(l.currentBlock.Instructions, inst)
+		if l.currentProg != nil {
+			l.currentProg.Lines[l.currentBlock.ID] = append(l.currentProg.Lines[l.currentBlock.ID], l.currentLine)
+		}
 	}
 }
 
@@ -164,6 +172,7 @@ func (l *Lowerer) terminate(term Terminator) {
 func (l *Lowerer) LowerHIR(p *hir.Program) *Program {
 	prog := NewProgram()
 	l.currentProg = prog
+	l.lines = p.Lines
 
 	// The root scope: top-level declarations bind here, and every nested
 	// scope resolves through it.
@@ -262,6 +271,7 @@ func NewProgram() *Program {
 		Entities:   make(map[string]*EntityDef),
 		Components: make(map[string]*ComponentDef),
 		Types:      make(map[string]*TypeDef),
+		Lines:      make(map[string][]int),
 	}
 }
 
@@ -282,6 +292,11 @@ func (p *Program) NoteUnsupported(kind string) {
 }
 
 func (l *Lowerer) lowerStatement(stmt hir.Statement) {
+	if l.lines != nil {
+		if line, ok := l.lines[stmt]; ok && line > 0 {
+			l.currentLine = line
+		}
+	}
 	if l.currentBlock != nil && l.currentBlock.Terminator != nil {
 		// A statement after `break`, `continue` or `return` is unreachable.
 		// Lowering it into the terminated block would place its instructions

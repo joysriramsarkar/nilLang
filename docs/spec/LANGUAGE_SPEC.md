@@ -427,9 +427,9 @@ Two more were fixed after that list was written. `SetIndexInst` was lowered but 
 
 `tests/conformance/mir_parity_test.go` runs the whole corpus through the AST compiler and the MIR path. All 249 programs agree. Closures — including mutable captures through shared cells — and `task`/`await` are lowered; no program in the corpus is refused. A construct MIR cannot lower is recorded and refused rather than answering `null`.
 
-**The AST path is now the fallback, not the default.** The one construct that still selects it is a module import: imported bodies are resolved by the AST compiler's loader, and MIR has no module-linking step yet. An auto build that takes that branch prints a warning naming the construct. The strict `--backend=mir` path refuses instead, which is what makes the gap visible in CI rather than silent.
+**The AST path is now the fallback, not the default.** File-module imports are expanded into the importing MIR program, including `as M` export hashes and cycle detection. The one construct that still selects the AST path is a **native** module import: the host-side module tables have no MIR binding yet. An auto build that takes that branch prints a warning naming the construct. The strict `--backend=mir` path refuses instead, which is what makes the gap visible in CI rather than silent.
 
-**What the MIR backend does not carry yet.** Source positions: MIR instructions have no token, so a breakpoint cannot be placed by line. Inventing positions would put a debugger on a plausible-looking wrong line, which is worse than admitting the step is unlocated. Global names *are* emitted, because a backend that omits them silently reduces a debugger to a slot viewer.
+**What the MIR backend does not carry yet.** Native module imports still select the AST path: the host-side module tables have no MIR binding. Source positions are carried at *statement* granularity — a line travels from HIR's table through the bytecode position table, which is enough for a breakpoint at a statement boundary. Expression-level spans and columns are not yet carried, so a breakpoint inside a long expression lands on its statement's line. Global names *are* emitted, because a backend that omits them silently reduces a debugger to a slot viewer.
 
 ### 6.3.2 Optimisation passes
 

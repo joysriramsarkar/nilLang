@@ -61,6 +61,13 @@ type BytecodeEmitter struct {
 	temps map[string]int
 	// functionIndex maps a MIR function name to its constant slot, for closures.
 	functionIndex map[string]int
+
+	// lines is the MIR block line table; positions is the bytecode table being
+	// built from it. currentLine is the line of the instruction being emitted.
+	lines       map[string][]int
+	positions   []object.SourcePos
+	currentLine int
+
 	// nextLabel numbers the forward-jump destinations a select needs.
 	nextLabel int
 }
@@ -112,6 +119,7 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 	if e.functionIndex == nil {
 		e.functionIndex = make(map[string]int)
 	}
+	e.lines = prog.Lines
 
 	// Predeclare top-level bindings before emitting functions. A function body
 	// may read a global that main stores; functions are emitted first, so without
@@ -157,6 +165,7 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 			symbolTable:   compiler.NewEnclosedSymbolTable(e.symbolTable),
 			instructions:  code.Instructions{},
 			functionIndex: e.functionIndex,
+			lines:         e.lines,
 		}
 		for _, param := range fn.Params {
 			subEmitter.symbolTable.Define(param)
@@ -172,6 +181,7 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 		compiled.NumParameters = len(fn.Params)
 		compiled.Name = fn.Name
 		compiled.IsPure = fn.IsPure
+		compiled.Positions = subEmitter.positions
 
 		e.constants = subEmitter.constants
 	}
@@ -212,7 +222,18 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 		// which is worse than admitting the step is unlocated. Lifting
 		// positions through MIR is the open half of `L3.4`.
 		GlobalNames: e.collectGlobalNames(),
+		Positions:   e.positions,
 	}, nil
+}
+
+// lineAt returns the source line for one instruction, or 0 when MIR had no
+// position for it.
+func (e *BytecodeEmitter) lineAt(blockID string, index int) int {
+	lines, ok := e.lines[blockID]
+	if !ok || index < 0 || index >= len(lines) {
+		return 0
+	}
+	return lines[index]
 }
 
 // collectGlobalNames maps each global slot index to the name written for it.
@@ -241,7 +262,8 @@ func (e *BytecodeEmitter) emitBlocks(blocks []*BasicBlock) error {
 	for _, block := range blocks {
 		blockOffsets[block.ID] = len(e.instructions)
 
-		for _, inst := range block.Instructions {
+		for index, inst := range block.Instructions {
+			e.currentLine = e.lineAt(block.ID, index)
 			if err := e.emitInstruction(inst); err != nil {
 				return err
 			}
@@ -275,6 +297,9 @@ func (e *BytecodeEmitter) emitOp(op code.Opcode, operands ...int) int {
 	ins := code.Make(op, operands...)
 	pos := len(e.instructions)
 	e.instructions = append(e.instructions, ins...)
+	if e.currentLine > 0 {
+		e.positions = append(e.positions, object.SourcePos{Offset: pos, Line: e.currentLine})
+	}
 	return pos
 }
 

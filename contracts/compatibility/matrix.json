@@ -64,11 +64,12 @@
       "description": "HIR to MIR lowering into the VM.",
       "features": {
         "language_core":         { "status": "stable",       "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "All 249 conformance programs produce the same answer through AST bytecode and MIR. Closures (including mutable captures through shared cells) and task/await are lowered." },
-        "modules_imports":       { "status": "partial",      "evidence": "pkg/compiler/import_parity_test.go", "limitations": "MIR has no module-linking step yet, so an import selects the AST backend in the default auto mode (with a warning); --backend=mir refuses instead." },
+        "modules_imports":       { "status": "partial",      "evidence": "pkg/compiler/import_parity_test.go, pkg/compiler/modules_mir_test.go", "limitations": "File-module imports are inlined into MIR, including `as` export hashes and cycle detection. Native module imports still select the AST backend in auto mode; --backend=mir refuses them." },
         "scope_shadowing":       { "status": "stable",       "evidence": "tests/scope_corpus_test.go — per-pass loop bindings and shadowed lets agree across backends including AOT." },
         "typed_hir":             { "status": "partial",      "limitations": "Typed HIR is the input; it is not yet the only input." },
         "ssa_cfg_optimizer":     { "status": "partial",      "evidence": "compiler/mir/engines_test.go", "limitations": "Optimized and unoptimized output parity is required but the optimizer is not enabled everywhere, so the requirement is only partially discharged." },
-        "bytecode_compilation":  { "status": "stable",       "evidence": "tests/cross_engine_values_test.go" }
+        "bytecode_compilation":  { "status": "stable",       "evidence": "tests/cross_engine_values_test.go" },
+        "source_positions":      { "status": "partial",      "evidence": "pkg/compiler/positions_test.go", "limitations": "Statement-level lines reach the bytecode position table. Expression-level spans and columns are not carried yet, so a breakpoint inside an expression resolves to its statement's line." }
       }
     },
 

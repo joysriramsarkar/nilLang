@@ -470,6 +470,11 @@ type Program struct {
 	Components map[string]*ComponentDef
 	Main       *Function
 
+	// Lines maps a block ID to one source line per instruction. The emitter
+	// turns this into the bytecode line table; MIR instructions themselves carry
+	// no token.
+	Lines map[string][]int
+
 	// Unsupported names constructs the lowerer met but cannot represent. It is
 	// not a diagnostic yet — MIR has no diagnostic channel — but a backend that
 	// silently drops a construct is worse than one that refuses: a dropped task

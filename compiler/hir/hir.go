@@ -24,6 +24,11 @@ type Expression interface {
 
 type Program struct {
 	Statements []Statement
+
+	// Lines maps each HIR statement to the source line it came from. Later
+	// stages have no tokens of their own; this is the only place the line can
+	// be carried from the parsed tree into bytecode debug positions.
+	Lines map[Statement]int
 }
 
 func (p *Program) String() string {
