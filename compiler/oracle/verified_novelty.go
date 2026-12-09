@@ -3,6 +3,7 @@ package oracle
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/joysriramsarkar/nilLang/compiler/capability"
 	"github.com/joysriramsarkar/nilLang/compiler/evaluator"
@@ -13,6 +14,8 @@ import (
 	"github.com/joysriramsarkar/nilLang/compiler/parser"
 	"github.com/joysriramsarkar/nilLang/compiler/token"
 	"github.com/joysriramsarkar/nilLang/compiler/typecheck"
+	"github.com/joysriramsarkar/nilLang/compiler/vm"
+	pkgcompiler "github.com/joysriramsarkar/nilLang/pkg/compiler"
 )
 
 type NoveltyProposal struct {
@@ -143,6 +146,12 @@ func (e *VerifiedNoveltyEngine) Verify(prop *NoveltyProposal) *NoveltyReport {
 	}
 
 	// ── STAGE 5: Sandbox Capability & Security Audit ──
+	//
+	// A proposal's declaration is a request, not a grant. The verifier has no
+	// OS-level sandbox, so it can only certify proposals whose reach is
+	// bounded by what the process itself can enforce. Process, filesystem,
+	// network and device access are refused here rather than pretended to be
+	// contained.
 	secPassed := true
 	secMsg := "Capability sandbox audit clean"
 	for _, c := range prop.Capabilities {
@@ -155,6 +164,11 @@ func (e *VerifiedNoveltyEngine) Verify(prop *NoveltyProposal) *NoveltyReport {
 		if !knownCapability(normalized) {
 			secPassed = false
 			secMsg = fmt.Sprintf("Unknown capability %q is not part of the runtime capability set", c)
+			break
+		}
+		if !verificationCapability(normalized) {
+			secPassed = false
+			secMsg = fmt.Sprintf("Capability %q cannot be granted to an untrusted proposal: the verifier has no OS sandbox for it", c)
 			break
 		}
 	}
@@ -231,16 +245,43 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 		env.Set(name, builtin)
 	}
 
-	previousChecker := evaluator.GetCapabilityChecker()
-	evaluator.SetCapabilityChecker(capability.GrantChecker(prop.Capabilities))
-	defer evaluator.SetCapabilityChecker(previousChecker)
+	// Count assertions that actually ran. Counting `assert(` tokens only
+	// answers whether one was written; an uncalled helper function contains
+	// the token but never evaluates it, and that must not certify anything.
+	var executed int64
+	if original, ok := evaluator.GetBuiltin("assert"); ok {
+		env.Set("assert", &object.Builtin{Fn: func(args ...object.Object) object.Object {
+			atomic.AddInt64(&executed, 1)
+			return original.Fn(args...)
+		}})
+	}
+
+	// The gate lives on this evaluation's environment. Mutating the
+	// process-wide checker would let two proposals being verified at the same
+	// time run under whichever grant was installed last.
+	env.SetCapabilityGate(capability.GrantChecker(sandboxGranted(prop.Capabilities)))
 
 	result := evaluator.Eval(prog, env)
 	if result != nil && result.Type() == object.ERROR_OBJ {
 		return false, fmt.Sprintf("Test suite failed: %s", result.Inspect())
 	}
 
-	return true, fmt.Sprintf("Executed %d assertion(s) successfully", assertions)
+	if atomic.LoadInt64(&executed) == 0 {
+		return false, "Test suite contains assert(...) calls but none executed"
+	}
+
+	// Stage 3 lowered the candidate to MIR; the tests must also pass on the
+	// canonical bytecode/VM path. The evaluator agreeing with itself proves
+	// nothing about the backend that ships.
+	bytecode, err := pkgcompiler.CompileViaMir(prog)
+	if err != nil {
+		return false, fmt.Sprintf("canonical MIR backend rejected the test program: %v", err)
+	}
+	if err := vm.New(bytecode).Run(); err != nil {
+		return false, fmt.Sprintf("canonical VM disagrees with the evaluator on the test suite: %v", err)
+	}
+
+	return true, fmt.Sprintf("Executed %d assertion(s) successfully on the evaluator and the canonical MIR/VM path", executed)
 }
 
 // countAssertions counts `assert(` tokens in a source fragment. A token scan is
@@ -260,6 +301,35 @@ func countAssertions(source string) int {
 		}
 		previousWasAssert = tok.Type == token.IDENT && tok.Literal == "assert"
 	}
+}
+
+// verificationCapability reports whether an untrusted proposal may run with this
+// capability. The list is deliberately short: the verifier executes in-process,
+// so it may only grant what the process boundary itself bounds. Filesystem,
+// Process, Network, Database, Device, Camera, Location, Clipboard, Environment
+// and UI all cross that boundary and are refused at stage 5.
+func verificationCapability(name string) bool {
+	switch name {
+	case capability.Core, capability.Stdout, capability.Stderr,
+		capability.Clock, capability.Random, capability.Crypto, capability.Async:
+		return true
+	default:
+		return false
+	}
+}
+
+// sandboxGranted filters a proposal's requested capabilities down to the ones
+// the verifier may actually grant. Stage 4 still runs even when the proposal
+// asks for more: the test body is then executed with the safe subset, so a test
+// that needs a refused capability fails honestly instead of inheriting it.
+func sandboxGranted(requested []string) []string {
+	out := make([]string, 0, len(requested))
+	for _, name := range capability.NormalizeList(requested) {
+		if verificationCapability(name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // knownCapability is the runtime's capability vocabulary. A verifier should not

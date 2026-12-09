@@ -723,6 +723,13 @@ type Environment struct {
 	// into the running program — inherits the same one through `outer`.
 	TaskScope any
 
+	// CapabilityGate is the per-evaluation capability gate. When set, the
+	// evaluator consults it before the process-wide gate, so two evaluations
+	// with different grants cannot observe each other's configuration. The
+	// Verified-Novelty verifier uses this to run each proposal under its own
+	// sandbox instead of mutating global state for the whole process.
+	CapabilityGate func(operation string) error
+
 	// mu guards the store because task bodies run on their own goroutines
 	// while sharing their parent's bindings (L6.2). A task reads its
 	// parent's variables and assigns through to them; without the lock a
@@ -752,6 +759,22 @@ func (e *Environment) SetScope(scope any) {
 	e.TaskScope = scope
 }
 
+// SetCapabilityGate installs the gate this evaluation chain consults. A child
+// environment inherits it through NewEnclosedEnvironment.
+func (e *Environment) SetCapabilityGate(gate func(operation string) error) {
+	e.CapabilityGate = gate
+}
+
+// CapabilityGateValue returns the gate carried by this chain, if any.
+func (e *Environment) CapabilityGateValue() func(operation string) error {
+	for cur := e; cur != nil; cur = cur.outer {
+		if cur.CapabilityGate != nil {
+			return cur.CapabilityGate
+		}
+	}
+	return nil
+}
+
 func NewEnvironment() *Environment {
 	s := make(map[string]Object)
 	return &Environment{store: s, constants: make(map[string]bool), outer: nil}
@@ -770,6 +793,10 @@ func NewEnclosedEnvironment(outer *Environment) *Environment {
 		// and a module body both share their parent's bindings, so both belong
 		// to the parent's cancellation tree.
 		env.TaskScope = outer.ScopeValue()
+		// The capability gate is part of the evaluation's security context,
+		// not of a single frame: a function body, loop body or task spawned
+		// from this chain must see the same grant set.
+		env.CapabilityGate = outer.CapabilityGateValue()
 	}
 	return env
 }

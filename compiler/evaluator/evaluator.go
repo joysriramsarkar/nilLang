@@ -167,7 +167,13 @@ func BuiltinNames() []string {
 // two call stacks, and a shared counter would let one task's purity forbid
 // another's effects.
 func checkBuiltinCall(fn *object.Builtin, env *object.Environment) object.Object {
-	checker := GetCapabilityChecker()
+	// A per-evaluation gate wins over the process-wide one. The oracle and
+	// other embedders run untrusted programs with different grants; a global
+	// gate would make one evaluation's grant visible to another.
+	checker := env.CapabilityGateValue()
+	if checker == nil {
+		checker = GetCapabilityChecker()
+	}
 	if checker == nil && envPureDepth(env) == 0 {
 		return nil
 	}

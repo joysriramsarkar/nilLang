@@ -48,7 +48,7 @@ func TestVerifiedNoveltyPipeline(t *testing.T) {
 		Author:       "AI-Developer",
 		SourceCode:   "let sort = fn(arr) { return arr; };",
 		Tests:        "assert(true, \"ok\");",
-		Capabilities: []string{"Network"},
+		Capabilities: []string{"Clock"},
 		State:        StateExperimental,
 	}
 
@@ -135,6 +135,41 @@ func TestVerifiedNoveltyExecutesPassingTests(t *testing.T) {
 	}
 	if !strings.Contains(stageMessage(report, 4), "Executed 1 assertion") {
 		t.Fatalf("stage 4 did not report execution: %q", stageMessage(report, 4))
+	}
+}
+
+func TestVerifiedNoveltyRequiresExecutedAssertions(t *testing.T) {
+	// The helper contains an assert token but is never called. A token scan
+	// alone would certify this; the executed count must not.
+	report := verifiedFinalState(t, &NoveltyProposal{
+		Name:       "uncalled-assert",
+		SourceCode: `let x = 1;`,
+		Tests:      `fn unusedTest() { assert(false, "never executed"); }`,
+	})
+	if report.FinalState == StateVerified {
+		t.Fatal("a suite whose assertion never executed was certified")
+	}
+	if !strings.Contains(stageMessage(report, 4), "none executed") {
+		t.Fatalf("expected an executed-assertion refusal, got %q", stageMessage(report, 4))
+	}
+}
+
+func TestVerifiedNoveltyRefusesUnsandboxedCapabilities(t *testing.T) {
+	for _, capName := range []string{"Process", "Filesystem", "Network", "Device"} {
+		t.Run(capName, func(t *testing.T) {
+			report := verifiedFinalState(t, &NoveltyProposal{
+				Name:         "unsandboxed",
+				SourceCode:   `let x = 1;`,
+				Tests:        `assert(true);`,
+				Capabilities: []string{capName},
+			})
+			if report.FinalState == StateVerified {
+				t.Fatalf("a proposal requesting %s was certified without an OS sandbox", capName)
+			}
+			if !strings.Contains(stageMessage(report, 5), "no OS sandbox") {
+				t.Fatalf("expected a stage-5 sandbox refusal for %s, got %q", capName, stageMessage(report, 5))
+			}
+		})
 	}
 }
 
