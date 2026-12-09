@@ -202,6 +202,8 @@ func (c *Checker) initBuiltins() {
 
 	// 0-argument Builtins
 	c.registerBuiltin("time", []types.Type{}, 0, 0, types.Int, "pure")
+	c.registerBuiltin("sleep", []types.Type{types.Int}, 1, 1, types.Void, "clock")
+	c.registerBuiltin("random", []types.Type{}, 0, 0, types.Float, "random")
 	c.registerBuiltin("clear", []types.Type{}, 0, 0, types.Void, "io")
 	c.registerBuiltin("cwd", []types.Type{}, 0, 0, types.String, "io")
 	c.registerBuiltin("None", []types.Type{}, 0, 0, &types.OptionalType{Base: types.Any}, "pure")

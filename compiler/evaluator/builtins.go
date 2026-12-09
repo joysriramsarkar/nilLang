@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"runtime"
@@ -376,6 +377,36 @@ var Builtins = map[string]*object.Builtin{
 	"time": {
 		Fn: func(args ...object.Object) object.Object {
 			return &object.Integer{Value: time.Now().Unix()}
+		},
+	},
+	"sleep": {
+		// `sleep` was declared in the capability table but had no builtin, so a
+		// program that called it hit "native operation not implemented" only at
+		// run time. Clock gating is unchanged: the requirement table already
+		// classifies it.
+		Fn: func(args ...object.Object) object.Object {
+			if len(args) != 1 {
+				return newError("wrong number of arguments to `sleep`. got=%d, want=1", len(args))
+			}
+			millis, ok := args[0].(*object.Integer)
+			if !ok {
+				return newError("sleep expects integer milliseconds, got %s", args[0].Type())
+			}
+			if millis.Value < 0 {
+				return newError("sleep expects non-negative milliseconds, got %d", millis.Value)
+			}
+			time.Sleep(time.Duration(millis.Value) * time.Millisecond)
+			return NULL
+		},
+	},
+	"random": {
+		// A non-cryptographic float in [0, 1). Cryptographic bytes remain the
+		// job of std.crypto.randomBytes.
+		Fn: func(args ...object.Object) object.Object {
+			if len(args) != 0 {
+				return newError("wrong number of arguments to `random`. got=%d, want=0", len(args))
+			}
+			return &object.Float{Value: rand.Float64()}
 		},
 	},
 	"assert": {

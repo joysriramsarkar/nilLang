@@ -34,6 +34,18 @@ func TestCheckedIndexingReturnsOptional(t *testing.T) {
 	requireDiagnostic(t, `let n = 1; let probe = get(n, 0);`, "E0112")
 }
 
+func TestSleepAndRandomAreTyped(t *testing.T) {
+	c, ok := checkSource(t, `sleep(1); let probe = random();`)
+	if !ok {
+		t.Fatalf("sleep/random rejected: %v", c.Diagnostics)
+	}
+	if got := probeVar(t, c, `sleep(1); let probe = random();`); !got.Equals(types.Float) {
+		t.Fatalf("random inferred %s, want Float", got.String())
+	}
+	requireDiagnostic(t, `sleep("later");`, "E0101")
+	requireDiagnostic(t, `let probe: Int = random();`, "E0101")
+}
+
 func TestCollectionHelpersAreTypeAware(t *testing.T) {
 	requireDiagnostic(t, `let n = 1; let probe = sort(n);`, "E0112")
 	requireDiagnostic(t, `let n = 1; let probe = reverse(n);`, "E0112")
