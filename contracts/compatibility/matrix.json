@@ -28,7 +28,7 @@
         "scope_shadowing":       { "status": "stable",       "evidence": "tests/scope_corpus_test.go" },
         "generics_optionals":    { "status": "stable",       "evidence": "tests/generics_test.go, tests/optionals_test.go, tests/declarative_types_test.go" },
         "closures_capture":      { "status": "stable",       "evidence": "tests/closure_capture_test.go" },
-        "tasks_futures":         { "status": "partial",      "evidence": "tests/gc_test.go, tests/concurrency_spec_test.go", "limitations": "Explicit cancellation, the parent-to-child cascade, fault-cause preservation and child-task join are implemented and asserted. Remaining limitation: cancellation is cooperative, so a task body that never yields keeps running in the evaluator after its future reports TaskCancelled; the VM polls its scope every 256 instructions." },
+        "tasks_futures":         { "status": "partial",      "evidence": "tests/gc_test.go, tests/concurrency_spec_test.go", "limitations": "Explicit cancellation, the parent-to-child cascade, fault-cause preservation and child-task join are implemented and asserted. The evaluator polls its scope between loop iterations and before calls, and the VM every 256 instructions. A task blocked inside a single native call still cannot be interrupted, but those calls are capability-gated." },
         "capability_gate":       { "status": "stable",       "evidence": "tests/capability_enforcement_test.go" },
         "bytecode_compilation":  { "status": "unsupported",  "limitations": "Not a compiling path." },
         "package_build":         { "status": "unsupported",  "limitations": "Not a compiling path." },
@@ -46,15 +46,15 @@
         "generics_optionals":    { "status": "stable",       "evidence": "tests/typesystem_test.go, tests/functiontypes_test.go, tests/traits_test.go" },
         "closures_capture":      { "status": "stable",       "evidence": "tests/closure_capture_test.go" },
         "typed_errors":          { "status": "stable",       "evidence": "tests/runtime_error_test.go, tests/runtime_l6_test.go" },
-        "gc":                    { "status": "partial",      "evidence": "tests/gc_test.go", "limitations": "Task and future roots, child-VM heap inheritance and periodic root refresh are implemented and unit covered. Long-running stress and race scenarios are not yet a CI gate." },
-        "tasks_futures":         { "status": "partial",      "evidence": "tests/gc_test.go, tests/concurrency_spec_test.go", "limitations": "Explicit cancellation, the parent-to-child cascade, fault-cause preservation and child-task join are implemented and asserted clause by clause against docs/spec/CONCURRENCY.md. Remaining limitation: cancellation is cooperative, so a task body that never yields keeps running in the evaluator after its future reports TaskCancelled; the VM polls its scope every 256 instructions." },
+        "gc":                    { "status": "partial",      "evidence": "tests/gc_test.go", "limitations": "Task and future roots, child-VM heap inheritance, periodic root refresh and allocation-pressure tests run in CI, including under -race. Reclamation of Go heap memory remains Go's job; the optional collector is reachability instrumentation, not a standalone allocator (MEMORY_MODEL.md §0)." },
+        "tasks_futures":         { "status": "partial",      "evidence": "tests/gc_test.go, tests/concurrency_spec_test.go", "limitations": "Explicit cancellation, the parent-to-child cascade, fault-cause preservation and child-task join are implemented and asserted clause by clause against docs/spec/CONCURRENCY.md. The VM polls its scope every 256 instructions; the evaluator polls between loop iterations and before calls. A task blocked inside a single native call still cannot be interrupted." },
         "capability_gate":       { "status": "stable",       "evidence": "tests/capability_enforcement_test.go, compiler/capability/manifest_test.go, compiler/vm/task_test.go" },
         "native_op_dispatch":    { "status": "partial",      "evidence": "compiler/capability/manifest.go", "limitations": "OpNativeCall is emitted for every operation in the requirement table. An operation with no implementation is an error rather than a silent null, but the set of implemented natives is smaller than the set of gated ones." },
         "package_build":         { "status": "stable",       "evidence": "pkg/bundle/bundle_test.go, pkg/bundle/reproducible_test.go" },
         "bytecode_compilation":  { "status": "stable",       "evidence": "pkg/compiler/bytecode_image_test.go" },
         "aot_linking":           { "status": "unsupported",  "limitations": "See the aot backend." },
         "ffi":                   { "status": "partial",      "evidence": "pkg/config/ffi_test.go", "limitations": "Declaration and library-flag resolution are covered. Linking is proven on a subset of targets only." },
-        "lsp":                   { "status": "partial",      "evidence": "pkg/lsp/server_test.go, pkg/lsp/navigate_test.go" },
+        "lsp":                   { "status": "partial",      "evidence": "pkg/lsp/server_test.go, pkg/lsp/navigate_test.go, pkg/lsp/signature_test.go", "limitations": "Symbols, references, rename, hover, completion, semantic tokens, inlay hints, signature help (user declarations and builtins) and format-document are covered. Navigation is document-local; imports are not resolved." },
         "dap":                   { "status": "partial",      "evidence": "pkg/dap/dap_test.go, pkg/dap/process_test.go, pkg/dap/conditional_test.go", "limitations": "Process-level sessions are covered with generous timeouts; timeout and breakpoint behaviour is not characterised." },
         "fmt_check":             { "status": "stable",       "evidence": "CI dx-gate job, nil fmt --check over examples, std and bootstrap" }
       }
@@ -63,13 +63,13 @@
     "mir": {
       "description": "HIR to MIR lowering into the VM.",
       "features": {
-        "language_core":         { "status": "stable",       "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "All 249 conformance programs produce the same answer through AST bytecode and MIR. Closures (including mutable captures through shared cells) and task/await are lowered." },
+        "language_core":         { "status": "stable",       "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "All 259 conformance programs produce the same answer through AST bytecode and MIR, including checked indexing and the collection helpers. Closures (including mutable captures through shared cells) and task/await are lowered." },
         "modules_imports":       { "status": "stable",       "evidence": "pkg/compiler/import_parity_test.go, pkg/compiler/modules_mir_test.go", "limitations": "File modules are inlined before HIR lowering (alias exports, nested imports, cycle detection); native modules expand to the __native_module__ builtin plus field binds." },
         "scope_shadowing":       { "status": "stable",       "evidence": "tests/scope_corpus_test.go — per-pass loop bindings and shadowed lets agree across backends including AOT." },
         "typed_hir":             { "status": "partial",      "limitations": "Typed HIR is the input; it is not yet the only input." },
         "ssa_cfg_optimizer":     { "status": "partial",      "evidence": "compiler/mir/engines_test.go", "limitations": "Optimized and unoptimized output parity is required but the optimizer is not enabled everywhere, so the requirement is only partially discharged." },
         "bytecode_compilation":  { "status": "stable",       "evidence": "tests/cross_engine_values_test.go" },
-        "source_positions":      { "status": "partial",      "evidence": "pkg/compiler/positions_test.go", "limitations": "Statement-level lines reach the bytecode position table. Expression-level spans and columns are not carried yet, so a breakpoint inside an expression resolves to its statement's line." }
+        "source_positions":      { "status": "partial",      "evidence": "pkg/compiler/positions_test.go", "limitations": "Statement-level lines and columns reach the bytecode position table through HIR and MIR. Expression-level spans are not carried yet, so a breakpoint inside an expression resolves to its statement's first token." }
       }
     },
 

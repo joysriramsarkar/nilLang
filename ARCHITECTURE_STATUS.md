@@ -32,7 +32,8 @@
 | `alap-framework` | `partial` | Own compiler/stdlib not canonical reference; must delegate |
 | `capability_gate` (evaluator) | `implemented` | Direct and indirect builtin calls gated via `checkBuiltinCall` (`evaluator.go:1154`) |
 | `capability_gate` (VM) | `implemented` | Direct `OpNativeCall` (`vm.go:1272`) and indirect `callBuiltin` (`vm.go:1903`) gated |
-| `tasks_futures` | `partial` | Explicit cancellation (`cancel()`) not implemented; timeout only route |
+| `tasks_futures` | `partial` | Explicit cancellation (`cancel()`) is implemented; evaluator polls loops/calls, VM every 256 instructions. A task blocked in one native call cannot be interrupted. |
+| `verifier` | `stable` | Stage 4 runs in an OS sandbox: rlimits + Linux seccomp, Windows Job Object, parent process-group kill; see `docs/spec/SANDBOX.md` |
 | `aot` | `experimental` | Not full conformance; GPU submit unsupported |
 | `llvm` | `experimental` | Not conformance-tested against canonical |
 | `dap` | `partial` | Breakpoint/timeout behavior not fully characterized |
