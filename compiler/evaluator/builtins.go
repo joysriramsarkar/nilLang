@@ -2,6 +2,7 @@ package evaluator
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,12 @@ import (
 )
 
 var stdinReader = bufio.NewReader(os.Stdin)
+
+// execTimeout bounds a child process started by `exec`. Without it, a program
+// that runs a command which never exits holds the interpreter forever, and a
+// verifier's wall-clock deadline cannot help because Run is blocked inside the
+// syscall. CommandContext kills the child when the deadline fires.
+var execTimeout = 60 * time.Second
 
 func builtinReverse(args ...object.Object) object.Object {
 	if len(args) != 1 {
@@ -647,11 +654,14 @@ var Builtins = map[string]*object.Builtin{
 				cmdArgs = append(cmdArgs, a.Inspect())
 			}
 
+			ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+			defer cancel()
+
 			var cmd *exec.Cmd
 			if len(args) == 1 && strings.Contains(cmdName, " ") && runtime.GOOS == "windows" {
-				cmd = exec.Command("cmd.exe", "/c", cmdName)
+				cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cmdName)
 			} else {
-				cmd = exec.Command(cmdName, cmdArgs...)
+				cmd = exec.CommandContext(ctx, cmdName, cmdArgs...)
 			}
 
 			cmd.Stdin = os.Stdin
@@ -660,6 +670,9 @@ var Builtins = map[string]*object.Builtin{
 
 			err := cmd.Run()
 			if err != nil {
+				if ctx.Err() == context.DeadlineExceeded {
+					return newError("exec timed out after %s: %s", execTimeout, cmdName)
+				}
 				if exitErr, ok := err.(*exec.ExitError); ok {
 					return &object.Integer{Value: int64(exitErr.ExitCode())}
 				}

@@ -615,10 +615,12 @@ bounded by three independent limits: a 30-second cancellation deadline, a
 50-million step/instruction budget, and a 256 MiB accounted-allocation budget.
 The step and memory counters are shared by the evaluator and the VM, so a
 proposal cannot spend the whole allowance on one engine and start over on the
-other. The memory figure is an accounted lower bound for literals and
-concatenation, not a measurement of Go's heap, and a blocking host call cannot be
-interrupted. Do not run untrusted proposals in a privileged process on the
-strength of this pipeline.
+other. The memory figure is an accounted allocation bound (literals, builtin
+results and concatenation), not a live measurement of Go's heap. `exec` owns a
+60-second child-process deadline and kills the child on expiry; other blocking
+host calls are refused with their capability, so the verifier never reaches
+them. Do not run untrusted proposals in a privileged process on the strength of
+this pipeline: there is still no OS sandbox and no live-heap measurement.
 
 ---
 
