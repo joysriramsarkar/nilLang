@@ -610,9 +610,11 @@ Stage 5 is a refusal gate because the verifier runs in-process. A proposal may
 request only core, stdout/stderr, clock, random, crypto and async. Process,
 filesystem, network, database, device, camera, location, clipboard, environment
 and UI capabilities are refused: there is no OS sandbox around the evaluator,
-so granting them would be a claim the verifier cannot enforce. A timeout or
-resource limit for pathological test bodies is not implemented; do not run
-untrusted proposals in a privileged process on the strength of this pipeline.
+so granting them would be a claim the verifier cannot enforce. Test execution is
+bounded by a 30-second cancellation deadline that both engines poll; this stops
+runaway loops and recursion, but it cannot interrupt a blocking host call or
+bound memory. Do not run untrusted proposals in a privileged process on the
+strength of this pipeline.
 
 ---
 
