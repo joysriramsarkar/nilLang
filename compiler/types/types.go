@@ -561,15 +561,29 @@ func (g *GenericType) AssignableTo(target Type) bool {
 		// still believes is `Array<Int>`. There is no read-only view in the
 		// language yet, so the safe rule is the narrow one below.
 		//
-		// The other direction (`Array<Any>` to `Array<T>`) stays permissive
-		// because it is how array and Result literals are inferred: an empty or
-		// mixed literal is `Array<Any>` and has to be usable where a concrete
-		// element type is declared. That direction is a known limit, documented
-		// in TYPE_SYSTEM.md; it cannot be used to corrupt a concrete collection
-		// because no concrete collection is being aliased.
-		if isMutableCollection(g.Base) &&
-			!g.Parameters[i].Equals(Any) && o.Parameters[i].Equals(Any) {
-			return false
+		// Invariance also forbids the reverse direction: a variable declared
+		// `Array<Any>` must not be aliased as `Array<Int>`. Otherwise the same
+		// backing storage has two names with different element promises, and a
+		// String written through the `Array<Any>` name is read as an Int
+		// through the other. Literals are exempt because they have no identity
+		// to alias: `checkAssignable` routes them through
+		// `collectionLiteralAssignable`, which validates the literal's own
+		// elements instead of trusting a shared element type.
+		//
+		// An `Any` against an unresolved type variable is still allowed: a
+		// generic body returning `Array<T>` produces an empty literal typed
+		// `List<Any>`, and neither side is a concrete element promise yet.
+		if isMutableCollection(g.Base) {
+			gAny, oAny := g.Parameters[i].Equals(Any), o.Parameters[i].Equals(Any)
+			if gAny != oAny {
+				other := g.Parameters[i]
+				if gAny {
+					other = o.Parameters[i]
+				}
+				if !HasTypeVar(other) {
+					return false
+				}
+			}
 		}
 		// An `Any` parameter in *either* position does not otherwise block the
 		// assignment.

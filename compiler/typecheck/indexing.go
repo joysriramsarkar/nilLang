@@ -118,11 +118,29 @@ func (c *Checker) checkIndexOperand(container, index types.Type, line, col int) 
 			}
 		}
 	case types.PrimitiveType:
-		if v.Equals(types.String) && !isIntegerOrAny(index) {
-			c.report("E0101",
-				fmt.Sprintf("String index must be an integer, got %s", index),
-				line, col)
+		if v.Equals(types.String) {
+			if !isIntegerOrAny(index) {
+				c.report("E0101",
+					fmt.Sprintf("String index must be an integer, got %s", index),
+					line, col)
+			}
+			return
 		}
+		c.report("E0101",
+			fmt.Sprintf("type %s cannot be indexed", container),
+			line, col)
+
+	case *types.AnyType, *types.UnionType, *types.StructType,
+		*types.OptionalType, *types.ResultType, *types.TypeVar:
+		// A union or optional may narrow to a collection; a struct's storage
+		// is a hash at run time; an unresolved type variable is the generic
+		// body's business. None of them is definitely not indexable here.
+		return
+
+	default:
+		c.report("E0101",
+			fmt.Sprintf("type %s cannot be indexed", container),
+			line, col)
 	}
 }
 
