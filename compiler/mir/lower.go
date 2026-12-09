@@ -50,9 +50,12 @@ type Lowerer struct {
 	aliases map[string]string
 
 	// lines is the HIR statement line table and currentLine is the line the
-	// instructions currently being emitted belong to.
-	lines       map[hir.Statement]int
-	currentLine int
+	// instructions currently being emitted belong to. columns/currentColumn are
+	// the statement-start column pair.
+	lines         map[hir.Statement]int
+	currentLine   int
+	columns       map[hir.Statement]int
+	currentColumn int
 }
 
 type mirLoop struct {
@@ -159,6 +162,7 @@ func (l *Lowerer) emit(inst Instruction) {
 		l.currentBlock.Instructions = append(l.currentBlock.Instructions, inst)
 		if l.currentProg != nil {
 			l.currentProg.Lines[l.currentBlock.ID] = append(l.currentProg.Lines[l.currentBlock.ID], l.currentLine)
+			l.currentProg.Columns[l.currentBlock.ID] = append(l.currentProg.Columns[l.currentBlock.ID], l.currentColumn)
 		}
 	}
 }
@@ -173,6 +177,7 @@ func (l *Lowerer) LowerHIR(p *hir.Program) *Program {
 	prog := NewProgram()
 	l.currentProg = prog
 	l.lines = p.Lines
+	l.columns = p.Columns
 
 	// The root scope: top-level declarations bind here, and every nested
 	// scope resolves through it.
@@ -272,6 +277,7 @@ func NewProgram() *Program {
 		Components: make(map[string]*ComponentDef),
 		Types:      make(map[string]*TypeDef),
 		Lines:      make(map[string][]int),
+		Columns:    make(map[string][]int),
 	}
 }
 
@@ -295,6 +301,11 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 	if l.lines != nil {
 		if line, ok := l.lines[stmt]; ok && line > 0 {
 			l.currentLine = line
+		}
+	}
+	if l.columns != nil {
+		if column, ok := l.columns[stmt]; ok && column > 0 {
+			l.currentColumn = column
 		}
 	}
 	if l.currentBlock != nil && l.currentBlock.Terminator != nil {

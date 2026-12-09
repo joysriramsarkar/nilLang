@@ -62,11 +62,14 @@ type BytecodeEmitter struct {
 	// functionIndex maps a MIR function name to its constant slot, for closures.
 	functionIndex map[string]int
 
-	// lines is the MIR block line table; positions is the bytecode table being
-	// built from it. currentLine is the line of the instruction being emitted.
-	lines       map[string][]int
-	positions   []object.SourcePos
-	currentLine int
+	// lines/columns are the MIR block position tables; positions is the
+	// bytecode table being built from them. currentLine/currentColumn are the
+	// position of the instruction being emitted.
+	lines         map[string][]int
+	columns       map[string][]int
+	positions     []object.SourcePos
+	currentLine   int
+	currentColumn int
 
 	// nextLabel numbers the forward-jump destinations a select needs.
 	nextLabel int
@@ -120,6 +123,7 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 		e.functionIndex = make(map[string]int)
 	}
 	e.lines = prog.Lines
+	e.columns = prog.Columns
 
 	// Predeclare top-level bindings before emitting functions. A function body
 	// may read a global that main stores; functions are emitted first, so without
@@ -166,6 +170,7 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 			instructions:  code.Instructions{},
 			functionIndex: e.functionIndex,
 			lines:         e.lines,
+			columns:       e.columns,
 		}
 		for _, param := range fn.Params {
 			subEmitter.symbolTable.Define(param)
@@ -236,6 +241,14 @@ func (e *BytecodeEmitter) lineAt(blockID string, index int) int {
 	return lines[index]
 }
 
+func (e *BytecodeEmitter) columnAt(blockID string, index int) int {
+	columns, ok := e.columns[blockID]
+	if !ok || index < 0 || index >= len(columns) {
+		return 0
+	}
+	return columns[index]
+}
+
 // collectGlobalNames maps each global slot index to the name written for it.
 //
 // It reads the symbol table rather than being recorded during emission, because a
@@ -264,6 +277,7 @@ func (e *BytecodeEmitter) emitBlocks(blocks []*BasicBlock) error {
 
 		for index, inst := range block.Instructions {
 			e.currentLine = e.lineAt(block.ID, index)
+			e.currentColumn = e.columnAt(block.ID, index)
 			if err := e.emitInstruction(inst); err != nil {
 				return err
 			}
@@ -298,7 +312,11 @@ func (e *BytecodeEmitter) emitOp(op code.Opcode, operands ...int) int {
 	pos := len(e.instructions)
 	e.instructions = append(e.instructions, ins...)
 	if e.currentLine > 0 {
-		e.positions = append(e.positions, object.SourcePos{Offset: pos, Line: e.currentLine})
+		e.positions = append(e.positions, object.SourcePos{
+			Offset: pos,
+			Line:   e.currentLine,
+			Column: e.currentColumn,
+		})
 	}
 	return pos
 }

@@ -475,6 +475,10 @@ type Program struct {
 	// no token.
 	Lines map[string][]int
 
+	// Columns is the matching per-instruction column table. It is the
+	// statement's starting column, not an expression span.
+	Columns map[string][]int
+
 	// Unsupported names constructs the lowerer met but cannot represent. It is
 	// not a diagnostic yet — MIR has no diagnostic channel — but a backend that
 	// silently drops a construct is worse than one that refuses: a dropped task

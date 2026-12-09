@@ -15,6 +15,9 @@ type Lowerer struct {
 	// lines is the line table being built for the program.
 	lines map[Statement]int
 
+	// columns is the matching statement-start column table.
+	columns map[Statement]int
+
 	// exported records the visibility each declaration was written with.
 	exported map[string]ast.Visibility
 
@@ -90,8 +93,10 @@ func (l *Lowerer) LowerProgram(prog *ast.Program) *Program {
 	hp := &Program{
 		Statements: []Statement{},
 		Lines:      make(map[Statement]int),
+		Columns:    make(map[Statement]int),
 	}
 	l.lines = hp.Lines
+	l.columns = hp.Columns
 	for _, s := range prog.Statements {
 		if app, ok := s.(*ast.AppStatement); ok {
 			if app.Body != nil {
@@ -111,40 +116,57 @@ func (l *Lowerer) LowerProgram(prog *ast.Program) *Program {
 }
 
 func (l *Lowerer) lowerStatement(stmt ast.Statement) Statement {
-	line := astStatementLine(stmt)
+	line, column := astStatementPosition(stmt)
 	lowered := l.lowerStatementInner(stmt)
 	if lowered != nil && line > 0 {
 		if l.lines == nil {
 			l.lines = make(map[Statement]int)
 		}
 		l.lines[lowered] = line
+		if column > 0 {
+			if l.columns == nil {
+				l.columns = make(map[Statement]int)
+			}
+			l.columns[lowered] = column
+		}
 	}
 	return lowered
 }
 
-// astStatementLine reads the line a statement's token carries. Reflection is
-// used because every AST statement has a Token field but no interface method for
-// it; a type switch would have to be updated for every new statement kind.
+// astStatementLine reads the line a statement's token carries.
 func astStatementLine(stmt ast.Statement) int {
+	line, _ := astStatementPosition(stmt)
+	return line
+}
+
+// astStatementPosition reads the line and column a statement's token carries.
+// Reflection is used because every AST statement has a Token field but no
+// interface method for it; a type switch would have to be updated for every new
+// statement kind.
+func astStatementPosition(stmt ast.Statement) (line, column int) {
 	if stmt == nil {
-		return 0
+		return 0, 0
 	}
 	v := reflect.ValueOf(stmt)
 	if v.Kind() == reflect.Ptr {
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct {
-		return 0
+		return 0, 0
 	}
 	tok := v.FieldByName("Token")
 	if !tok.IsValid() || tok.Kind() != reflect.Struct {
-		return 0
+		return 0, 0
 	}
-	line := tok.FieldByName("Line")
-	if !line.IsValid() || !line.CanInt() {
-		return 0
+	lineField := tok.FieldByName("Line")
+	if lineField.IsValid() && lineField.CanInt() {
+		line = int(lineField.Int())
 	}
-	return int(line.Int())
+	columnField := tok.FieldByName("Column")
+	if columnField.IsValid() && columnField.CanInt() {
+		column = int(columnField.Int())
+	}
+	return line, column
 }
 
 func (l *Lowerer) lowerStatementInner(stmt ast.Statement) Statement {

@@ -29,6 +29,13 @@ type Program struct {
 	// stages have no tokens of their own; this is the only place the line can
 	// be carried from the parsed tree into bytecode debug positions.
 	Lines map[Statement]int
+
+	// Columns is the matching column table. It is statement-level, not an
+	// expression span: HIR instructions do not carry their own tokens, and a
+	// breakpoint inside an expression still resolves to its statement's first
+	// token. Carrying the column makes that resolution point where the
+	// developer wrote the statement rather than at column zero.
+	Columns map[Statement]int
 }
 
 func (p *Program) String() string {

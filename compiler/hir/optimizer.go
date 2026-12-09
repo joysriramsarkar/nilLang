@@ -8,7 +8,11 @@ func NewOptimizer() *Optimizer {
 }
 
 func (o *Optimizer) Optimize(p *Program) *Program {
-	optProg := &Program{Statements: []Statement{}, Lines: make(map[Statement]int)}
+	optProg := &Program{
+		Statements: []Statement{},
+		Lines:      make(map[Statement]int),
+		Columns:    make(map[Statement]int),
+	}
 	for _, s := range p.Statements {
 		optStmt := o.optimizeStatement(s)
 		if optStmt != nil {
@@ -16,6 +20,11 @@ func (o *Optimizer) Optimize(p *Program) *Program {
 			if p.Lines != nil {
 				if line := p.Lines[s]; line > 0 {
 					optProg.Lines[optStmt] = line
+				}
+			}
+			if p.Columns != nil {
+				if column := p.Columns[s]; column > 0 {
+					optProg.Columns[optStmt] = column
 				}
 			}
 		}
