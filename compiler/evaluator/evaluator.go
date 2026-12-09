@@ -232,6 +232,31 @@ func chargeMemory(env *object.Environment, bytes uint64) object.Object {
 // growth, not an allocator report.
 const objectStride = 8
 
+// allocatingBuiltins are the builtins whose result is a fresh collection or
+// string. Accounting them by result size closes the gap left by literal-only
+// accounting: a loop that only calls push/split/readFile would otherwise grow
+// the heap without ever charging the budget.
+var allocatingBuiltins = map[string]bool{
+	"push": true, "append": true, "rest": true, "reverse": true, "sort": true,
+	"keys": true, "values": true, "split": true, "join": true, "replace": true,
+	"substr": true, "trim": true, "upper": true, "lower": true, "str": true,
+	"readFile": true, "listDir": true,
+}
+
+// resultMemory is the accounted size of a value a builtin just produced.
+func resultMemory(value object.Object) uint64 {
+	switch v := value.(type) {
+	case *object.Array:
+		return uint64(v.Len()) * objectStride
+	case *object.Hash:
+		return uint64(v.Len()) * objectStride * 2
+	case *object.String:
+		return uint64(len(v.Value))
+	default:
+		return 0
+	}
+}
+
 // checkCancellation turns a cancelled task scope into a runtime error.
 //
 // The evaluator cannot interrupt Go code asynchronously, but it can stop
@@ -1243,7 +1268,15 @@ func applyFunction(fn object.Object, args []object.Object, env *object.Environme
 		if gated := checkBuiltinCall(fn, env); gated != nil {
 			return gated
 		}
-		return fn.Fn(args...)
+		result := fn.Fn(args...)
+		if result != nil && !isError(result) {
+			if name, ok := BuiltinName(fn); ok && allocatingBuiltins[name] {
+				if exceeded := chargeMemory(env, resultMemory(result)); exceeded != nil {
+					return exceeded
+				}
+			}
+		}
+		return result
 	default:
 		return runtimeError(object.CategoryTypeError, "not a function: %s", fn.Type())
 	}

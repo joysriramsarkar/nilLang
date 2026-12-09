@@ -52,6 +52,20 @@ func TestExecutionBudgetAccountsAllocations(t *testing.T) {
 	}
 }
 
+func TestExecutionBudgetAccountsBuiltinResults(t *testing.T) {
+	// The literal alone fits; the array push produces a larger fresh list and
+	// must be charged too, or a loop that only calls push escapes the budget.
+	budget := object.NewExecutionBudget(0, 12)
+	got := evalWithBudget(t, `push([1], 2);`, budget)
+	var runtimeErr *object.RuntimeError
+	if !errors.As(errorOf(got), &runtimeErr) {
+		t.Fatalf("got %#v, want a runtime error", got)
+	}
+	if runtimeErr.Category != object.CategoryResourceLimit {
+		t.Fatalf("got category %s, want ResourceLimit", runtimeErr.Category)
+	}
+}
+
 func TestExecutionBudgetIsInheritedByChildEnvironments(t *testing.T) {
 	budget := object.NewExecutionBudget(10, 0)
 	outer := object.NewEnvironment()
