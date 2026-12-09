@@ -100,7 +100,7 @@
       "description": "WebAssembly backend.",
       "status": "experimental",
       "features": {
-        "language_core":         { "status": "partial",      "limitations": "Some builtins are unimplemented in compiler/wasm." },
+        "language_core":         { "status": "partial",      "limitations": "Control flow (loops, branches), locals, calls, string data and module expansion are implemented. Dynamic value/builtin runtime (arrays, maps, strings-by-length and the collection helpers) is still the experimental gap; an unimplemented builtin fails compilation rather than returning a stub." },
         "incremental_dom":       { "status": "partial",      "limitations": "Partial." }
       }
     },

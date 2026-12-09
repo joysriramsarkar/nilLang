@@ -826,6 +826,16 @@ func buildWASM(cfg *config.ProjectConfig, projectDir string) {
 	printWarnings(res.Diagnostics)
 	prog := backendProgram(res)
 
+	// WASM consumes MIR, and MIR has no module generations. Expand file and
+	// native imports before lowering, the same way the VM and AOT paths do;
+	// otherwise the emitter sees an ImportStatement it cannot represent.
+	expanded, err := compiler.ExpandModules(prog, filepath.Dir(entryPath))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ মডিউল প্রসারিত করা যায়নি: %v\n", err)
+		os.Exit(1)
+	}
+	prog = expanded
+
 	lowerer := hir.NewLowerer()
 	hProg := lowerer.LowerProgram(prog)
 	opt := hir.NewOptimizer()
