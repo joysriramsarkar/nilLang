@@ -45,6 +45,7 @@
  * added what, and `TestTheVersionInTheGuardIsTheVersionInTheHeader` fails if the two
  * drift apart. It did once, and the test said so by printing both numbers. */
 void nil_ffi_abi_v2(void) {}
+void nil_ffi_abi_v3(void) {}
 
 int64_t nil_ffi_version(void) { return (int64_t)NIL_FFI_ABI_VERSION; }
 

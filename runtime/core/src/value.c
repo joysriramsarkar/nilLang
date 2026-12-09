@@ -108,6 +108,10 @@ const char *nil_type_name(NilValue value) {
       return "optional";
     case NIL_OBJ_RESULT:
       return "result";
+    case NIL_OBJ_CELL:
+      return "cell";
+    case NIL_OBJ_SIGNAL:
+      return "signal";
     /* A pointer tag with no address is a null pointer. Calling it "object" would
      * make an error message say "cannot add: object and integer" about a value
      * that is, in every other respect, nil. */

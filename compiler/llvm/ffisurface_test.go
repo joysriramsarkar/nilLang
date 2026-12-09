@@ -58,6 +58,7 @@ nil_channel_take_reply
 nil_decode
 nil_encode
 nil_encoded_size
+nil_ffi_abi_v3
 nil_ffi_abi_v2
 nil_ffi_alignof
 nil_ffi_buffer

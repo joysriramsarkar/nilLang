@@ -342,6 +342,22 @@ static void mark_object(NilObject *object) {
     break;
   }
 
+  case NIL_OBJ_CELL: {
+    NilCell *cell = (NilCell *)object;
+    if (is_object_pointer(cell->value)) {
+      mark_object(nil_object_header(cell->value));
+    }
+    break;
+  }
+
+  case NIL_OBJ_SIGNAL: {
+    NilReactiveSignal *signal = (NilReactiveSignal *)object;
+    if (is_object_pointer(signal->value)) {
+      mark_object(nil_object_header(signal->value));
+    }
+    break;
+  }
+
   case NIL_OBJ_INTBOX:
   case NIL_OBJ_FLOATBOX:
   default:

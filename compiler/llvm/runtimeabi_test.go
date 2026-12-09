@@ -169,7 +169,8 @@ func parameterType(parameter string) string {
 // is the one that says what it is.
 func isCallbackTypedef(parameter string) bool {
 	fields := strings.Fields(parameter)
-	return len(fields) > 0 && strings.HasSuffix(fields[0], "Callback")
+	return len(fields) > 0 &&
+		(strings.HasSuffix(fields[0], "Callback") || fields[0] == "NilClosureFn")
 }
 
 func isTypeKeyword(word string) bool {

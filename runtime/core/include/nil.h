@@ -172,13 +172,32 @@ typedef struct NilMap {
  * only moment the two could disagree is the moment of the call — after which the
  * answer is whatever was in the registers. Checking here turns a wrong argument
  * count into a message instead of a crash. */
+/* A captured-function entry point receives its own closure, so a captured
+ * variable can be read and written through the cells the closure owns. */
+typedef NilValue (*NilClosureFn)(NilValue closure, NilValue *args, int64_t count);
+
 typedef struct NilClosure {
   NilObject object;
   NilValue (*function)(NilValue *args, int64_t count);
+  NilClosureFn closure_fn;
   NilValue *captures;
   size_t captureCount;
   int64_t arity;
 } NilClosure;
+
+/* A shared cell. A local captured by a closure is replaced by one of these, so
+ * the enclosing frame and every closure read and write the same value. */
+typedef struct NilCell {
+  NilObject header;
+  NilValue value;
+} NilCell;
+
+/* A reactive signal: a value and a monotonically increasing version. */
+typedef struct NilReactiveSignal {
+  NilObject header;
+  NilValue value;
+  int64_t version;
+} NilReactiveSignal;
 
 /* A growable byte buffer, used to build a string without knowing its length
  * first. Not a Nilang value: it is a tool the runtime uses to make one. */
@@ -212,6 +231,8 @@ typedef struct NilBuilder {
 #define NIL_OBJ_FLOATBOX 6
 #define NIL_OBJ_OPTIONAL 7
 #define NIL_OBJ_RESULT 8
+#define NIL_OBJ_CELL 9
+#define NIL_OBJ_SIGNAL 10
 
 /* ── Exit codes ───────────────────────────────────────────────────────── */
 
@@ -361,6 +382,21 @@ NilValue nil_len(NilValue value);
 NilValue nil_push(NilValue list, NilValue value);
 NilValue nil_unreachable(NilValue message);
 
+NilValue nil_signal(NilValue initial);
+NilValue nil_sget(NilValue signal);
+NilValue nil_sset(NilValue signal, NilValue value);
+NilValue nil_sver(NilValue signal);
+NilValue nil_store(NilValue value);
+NilValue nil_store_get(NilValue store, NilValue key);
+NilValue nil_store_set(NilValue store, NilValue key, NilValue value);
+NilValue nil_reactive_array(NilValue array);
+NilValue nil_ra_push(NilValue array, NilValue value);
+NilValue nil_ra_len(NilValue array);
+NilValue nil_ra_get(NilValue array, NilValue index);
+NilValue nil_ra_set(NilValue array, NilValue index, NilValue value);
+NilValue nil_batch_begin(void);
+NilValue nil_batch_end(void);
+
 /* `get(container, key)` is the checked read: a missing key or an out-of-range
  * position is `None`, and a present value is `Some(value)` even when the value
  * itself is nil. */
@@ -397,7 +433,16 @@ NilValue nil_get_field(NilValue object, NilValue name);
 /* ── Functions ────────────────────────────────────────────────────────── */
 
 NilValue nil_closure_new(NilValue (*function)(NilValue *args, int64_t count));
+NilValue nil_closure_new_captured(NilClosureFn function, NilValue captures, int64_t arity);
+NilValue nil_closure_capture(NilValue closure, int64_t index);
 NilValue nil_call(NilValue callee, NilValue args);
+
+NilValue nil_cell_new(NilValue value);
+NilValue nil_cell_box(NilValue value);
+NilValue nil_cell_get(NilValue cell);
+NilValue nil_cell_set(NilValue cell, NilValue value);
+NilValue nil_local_get(NilValue slot);
+NilValue nil_local_set(NilValue slot, NilValue value);
 
 /* ── Arithmetic ───────────────────────────────────────────────────────── */
 

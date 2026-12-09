@@ -89,7 +89,7 @@
       "description": "Ahead-of-time native compilation.",
       "status": "experimental",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "tests/conformance/threeengines_test.go", "limitations": "213 of 264 corpus programs are compared across all three engines, including loops, match, enums, traits, module inlining, checked indexing, collection helpers, Result/Optional constructors and top-level globals. Closures/function values (CallValue/Closure/BoxLocal/FreeCell lowering) and the reactive builtins still skip." },
+        "language_core":         { "status": "partial",      "evidence": "tests/conformance/threeengines_test.go", "limitations": "All 259 non-error corpus programs are compared across all three engines, including loops, match, enums, traits, module inlining, closures with mutable captures, function values, reactive signals/arrays/stores, checked indexing, collection helpers, Result/Optional constructors and top-level globals. The five expected-error programs are checked by the separate dual-engine error-model test." },
         "ffi":                   { "status": "partial",      "evidence": "pkg/config/ffi_test.go", "limitations": "Library flag resolution is covered; linking on every supported target is not proven." },
         "gpu_real_submit":       { "status": "unsupported",  "limitations": "The GPU path is a simulation." },
         "reproducibility":       { "status": "partial",      "limitations": "Byte-identical output is proven for bundles built from the VM path." }
@@ -109,7 +109,7 @@
       "description": "LLVM backend.",
       "status": "experimental",
       "features": {
-        "language_core": { "status": "partial", "evidence": "tests/conformance/threeengines_test.go", "limitations": "The LLVM emitter is the AOT backend's code generator and is compared against both Go engines by the three-engine corpus (213/264 programs). Function values/closures and reactive builtins are not lowered yet." }
+        "language_core": { "status": "partial", "evidence": "tests/conformance/threeengines_test.go", "limitations": "The LLVM emitter is the AOT backend's code generator and matches both Go engines on all 259 non-error corpus programs, including closures with mutable captures, function values, reactive primitives and inlined modules. Expected-error programs are checked by the error-model suite; component UI lowering remains outside the corpus." }
       }
     }
   },

@@ -152,7 +152,7 @@ func TestBothCompilersAgreeOnTheRuntimesLayout(t *testing.T) {
 	// And the numbers are the ones a reader would recognise, so a change to the
 	// runtime's structs shows up here rather than as a crash on somebody's
 	// machine. A checked constant that silently changes is worse than none.
-	if want := "8 8 24 8 32 8 56 8 8 8 16 8"; runtimeLine != want {
+	if want := "8 8 24 8 32 8 64 8 8 8 16 8"; runtimeLine != want {
 		t.Errorf("the layout changed: got %s, want %s.\n"+
 			"If the change is intended, the FFI's ABI version must go up — a program "+
 			"that measured this once has the old numbers and nothing tells it.",

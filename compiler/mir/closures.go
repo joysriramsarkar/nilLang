@@ -41,18 +41,22 @@ func (l *Lowerer) lowerClosure(e *hir.FnLit) Operand {
 		IsPure: e.IsPure,
 	}
 	l.currentProg.Functions[fnName] = fn
+	if l.closureFns == nil {
+		l.closureFns = make(map[string]bool)
+	}
+	l.closureFns[fnName] = true
 	l.lowerClosureBody(fn, e.Params, e.Body, freeIdx)
 
 	dest := l.newTemp()
 	l.emit(ClosureInst{Dest: dest, Fn: fnName, Free: captures})
 
 	if e.Name != "" {
-		// A nested named function is installed in its global slot. Function names
-		// are unique per program, so this is a stable handle; a call to the name
-		// reaches the closure that actually captured something. (A closure that
-		// escapes a function and is created twice would overwrite the slot, which
-		// is why named nested functions are for immediate use.)
-		l.emit(StoreVarInst{Name: e.Name, Src: dest})
+		// A nested named function is a local binding holding the closure. Binding
+		// it here is what makes a later call go through CallValueInst instead of
+		// a direct call to a function with the captured ABI — the direct call
+		// passed one argument where the closure expects closure+args+count.
+		declared := l.declare(e.Name)
+		l.emit(StoreVarInst{Name: declared, Src: dest, Local: l.localScope()})
 	}
 	return dest
 }
@@ -75,6 +79,10 @@ func (l *Lowerer) lowerTask(e *hir.TaskExpr) Operand {
 		Free:   captureNames,
 	}
 	l.currentProg.Functions[fnName] = fn
+	if l.closureFns == nil {
+		l.closureFns = make(map[string]bool)
+	}
+	l.closureFns[fnName] = true
 	l.lowerClosureBody(fn, nil, e.Body, freeIdx)
 
 	closure := l.newTemp()

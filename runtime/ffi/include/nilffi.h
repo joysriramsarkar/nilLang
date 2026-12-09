@@ -141,7 +141,7 @@ extern "C" {
  * and separately from this one. A message is a value that crosses, and changing how a
  * value is written is a different kind of break from adding a way to send one: the
  * first needs both sides upgraded together, the second needs nothing. */
-#define NIL_FFI_ABI_VERSION 2
+#define NIL_FFI_ABI_VERSION 3
 
 /* What this runtime actually is, at run time.
  *
@@ -177,6 +177,7 @@ int64_t nil_ffi_version(void);
  * Generated code calls this in every module that declares an `extern`, so a program
  * that never crosses a boundary never links against it and never pays for it. */
 void nil_ffi_abi_v2(void);
+void nil_ffi_abi_v3(void);
 
 /* ── Layout ───────────────────────────────────────────────────────────── */
 

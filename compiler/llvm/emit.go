@@ -48,6 +48,11 @@ type Emitter struct {
 	// `n` main declared.
 	globalVars map[string]string
 
+	// closureFns names the functions created by ClosureInst. They use the
+	// captured calling convention — closure, args pointer, count — rather than
+	// the ordinary expanded-parameter one.
+	closureFns map[string]bool
+
 	// current is the function being emitted.
 	current *functionState
 
@@ -139,6 +144,10 @@ type functionState struct {
 	// joins — and a call site that forgot to consult it would emit a name LLVM had
 	// already seen in another block.
 	renames map[string]string
+
+	// closureArg is the LLVM value of the closure argument in a function
+	// created by ClosureInst. Empty in ordinary functions.
+	closureArg string
 }
 
 // EntrySymbol is the module-level name the program's top level is emitted under.
@@ -293,6 +302,7 @@ func (e *Emitter) Emit(program *mir.Program) (string, error) {
 		return "", fmt.Errorf("cannot emit IR for a nil program")
 	}
 	e.program = program
+	e.closureFns = collectClosureFns(program)
 	e.globalVars = make(map[string]string, len(program.Globals))
 	for _, name := range program.Globals {
 		e.globalVars[name] = llvmSymbol("global." + name)
@@ -521,12 +531,45 @@ func (e *Emitter) emitGlobals(b *strings.Builder) {
 	b.WriteString("\n")
 }
 
+// collectClosureFns lists the functions referenced by ClosureInst. They need
+// the captured ABI even when they capture nothing, because they are called
+// through nil_call, not by name.
+func collectClosureFns(program *mir.Program) map[string]bool {
+	out := make(map[string]bool)
+	scan := func(fn *mir.Function) {
+		if fn == nil {
+			return
+		}
+		for _, block := range fn.Blocks {
+			if block == nil {
+				continue
+			}
+			for _, inst := range block.Instructions {
+				if closure, ok := inst.(mir.ClosureInst); ok {
+					out[closure.Fn] = true
+				}
+			}
+		}
+	}
+	scan(program.Main)
+	for _, fn := range program.Functions {
+		scan(fn)
+	}
+	return out
+}
+
 // emitFunction writes one function definition.
 func (e *Emitter) emitFunction(b *strings.Builder, fn *mir.Function, symbol string) error {
+	isClosure := e.closureFns[fn.Name]
+	closureArg := ""
+	if isClosure {
+		closureArg = "%closure"
+	}
 	e.current = &functionState{
 		slots:      make(map[string]string),
 		counters:   make(map[string]int),
 		takenNames: make(map[string]bool),
+		closureArg: closureArg,
 	}
 	e.pendingLoad = nil
 	if len(fn.Blocks) > 0 && fn.Blocks[0] != nil {
@@ -549,7 +592,11 @@ func (e *Emitter) emitFunction(b *strings.Builder, fn *mir.Function, symbol stri
 	// ignore; the benefit is that no caller can be handed an undefined one.
 	header.WriteString("i64 ")
 	header.WriteString("@" + symbol + "(")
-	header.WriteString(strings.Join(paramTypes(fn), ", "))
+	if isClosure {
+		header.WriteString("i64 %closure, ptr %args, i64 %count")
+	} else {
+		header.WriteString(strings.Join(paramTypes(fn), ", "))
+	}
 	header.WriteString(") {\n")
 
 	b.WriteString(header.String())
@@ -575,6 +622,11 @@ func (e *Emitter) emitFunction(b *strings.Builder, fn *mir.Function, symbol stri
 		slot := e.tmp("slot")
 		e.current.slots[name] = slot
 		fmt.Fprintf(b, "  %%%s = alloca i64\n", slot)
+		// Zero is the representation of null, and an uninitialised alloca can
+		// hold the previous call's capture cell. A `let` in a second call then
+		// wrote through that stale cell, so two closure instances shared one
+		// counter.
+		fmt.Fprintf(b, "  store i64 0, ptr %%%s, align 8\n", slot)
 	}
 
 	// Parameters are stored into their slots on entry.
@@ -592,7 +644,13 @@ func (e *Emitter) emitFunction(b *strings.Builder, fn *mir.Function, symbol stri
 			e.current.slots[param] = slot
 			fmt.Fprintf(b, "  %%%s = alloca i64\n", slot)
 		}
-		fmt.Fprintf(b, "  store i64 %%%s, ptr %%%s, align 8\n", paramSlot(index), slot)
+		if isClosure {
+			fmt.Fprintf(b, "  %%arg.ptr.%d = getelementptr i64, ptr %%args, i64 %d\n", index, index)
+			fmt.Fprintf(b, "  %%arg.%d = load i64, ptr %%arg.ptr.%d, align 8\n", index, index)
+			fmt.Fprintf(b, "  store i64 %%arg.%d, ptr %%%s, align 8\n", index, slot)
+		} else {
+			fmt.Fprintf(b, "  store i64 %%%s, ptr %%%s, align 8\n", paramSlot(index), slot)
+		}
 	}
 
 	// A MIR temp assigned in more than one block is a cross-block value, and LLVM
@@ -897,6 +955,29 @@ var runtimeFunctions = []runtimeFunction{
 	{Name: "nil_map_len", Result: "i64", Params: "i64"},
 	{Name: "nil_get_field", Result: "i64", Params: "i64, i64"},
 	{Name: "nil_call", Result: "i64", Params: "i64, i64"},
+	{Name: "nil_array_push", Result: "void", Params: "i64, i64"},
+	{Name: "nil_cell_new", Result: "i64", Params: "i64"},
+	{Name: "nil_cell_box", Result: "i64", Params: "i64"},
+	{Name: "nil_cell_get", Result: "i64", Params: "i64"},
+	{Name: "nil_cell_set", Result: "i64", Params: "i64, i64"},
+	{Name: "nil_local_get", Result: "i64", Params: "i64"},
+	{Name: "nil_local_set", Result: "i64", Params: "i64, i64"},
+	{Name: "nil_closure_new_captured", Result: "i64", Params: "ptr, i64, i64"},
+	{Name: "nil_closure_capture", Result: "i64", Params: "i64, i64"},
+	{Name: "nil_signal", Result: "i64", Params: "i64"},
+	{Name: "nil_sget", Result: "i64", Params: "i64"},
+	{Name: "nil_sset", Result: "i64", Params: "i64, i64"},
+	{Name: "nil_sver", Result: "i64", Params: "i64"},
+	{Name: "nil_store", Result: "i64", Params: "i64"},
+	{Name: "nil_store_get", Result: "i64", Params: "i64, i64"},
+	{Name: "nil_store_set", Result: "i64", Params: "i64, i64, i64"},
+	{Name: "nil_reactive_array", Result: "i64", Params: "i64"},
+	{Name: "nil_ra_push", Result: "i64", Params: "i64, i64"},
+	{Name: "nil_ra_len", Result: "i64", Params: "i64"},
+	{Name: "nil_ra_get", Result: "i64", Params: "i64, i64"},
+	{Name: "nil_ra_set", Result: "i64", Params: "i64, i64, i64"},
+	{Name: "nil_batch_begin", Result: "i64", Params: ""},
+	{Name: "nil_batch_end", Result: "i64", Params: ""},
 	{Name: "nil_bool_new", Result: "i64", Params: "i64"},
 	{Name: "nil_logic", Result: "i64", Params: "i64, i64, i64"},
 	{Name: "nil_bool_not", Result: "i64", Params: "i64"},

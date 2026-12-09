@@ -810,6 +810,19 @@ static void test_collection_helpers(void) {
   NilValue pushed = nil_push(xs, nil_int_new(4));
   check_value("push appends", nil_array_get(pushed, nil_int_new(3)), 4);
   check_value("push leaves the original length", nil_len(xs), 3);
+
+  /* A cell keeps the binding shared between a frame and a closure. */
+  NilValue cell = nil_cell_new(nil_int_new(1));
+  check_value("cell reads its value", nil_cell_get(cell), 1);
+  nil_cell_set(cell, nil_int_new(2));
+  check_value("cell writes its value", nil_cell_get(cell), 2);
+  check_value("local read unwraps a cell", nil_local_get(cell), 2);
+
+  NilValue signal = nil_signal(nil_int_new(10));
+  check_value("signal reads", nil_sget(signal), 10);
+  nil_sset(signal, nil_int_new(25));
+  check_value("signal writes", nil_sget(signal), 25);
+  check_value("signal version advances", nil_sver(signal), 1);
 }
 
 int main(void) {

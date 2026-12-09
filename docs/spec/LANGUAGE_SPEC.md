@@ -914,8 +914,8 @@ changed nothing at the boundary.
 #### The guard
 
 ```c
-#define NIL_FFI_ABI_VERSION 1
-void nil_ffi_abi_v1(void);     /* link-time guard */
+#define NIL_FFI_ABI_VERSION 3
+void nil_ffi_abi_v3(void);     /* link-time guard */
 int64_t nil_ffi_version(void); /* what is actually loaded */
 ```
 
@@ -923,8 +923,8 @@ Generated code calls the guard in **every module that declares an `extern`**, be
 anything else runs, and in no module that does not.
 
 The version is in the **symbol's name** so that the linker does the checking.
-`nil_ffi_abi_v1` and `nil_ffi_abi_v2` are different symbols, so a v1 object against
-a v2-only runtime fails to resolve — there is no "compatible" case for the linker to
+`nil_ffi_abi_v2` and `nil_ffi_abi_v3` are different symbols, so a v2 object against
+a v3-only runtime fails to resolve — there is no "compatible" case for the linker to
 guess at. A single symbol both versions define would defeat the whole arrangement.
 
 A guard in every module would guard nothing: a program with no `extern` has no

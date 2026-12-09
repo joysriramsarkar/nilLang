@@ -45,9 +45,13 @@ type Lowerer struct {
 	free map[string]int
 
 	// aliases maps a local binding to the function it was assigned from, so
-	// `let f = one; f(1)` stays a direct call. LLVM/AOT have no indirect call
-	// representation yet; resolving the alias keeps that path working.
+	// `let f = one; f(1)` stays a direct call when the function has the ordinary
+	// ABI.
 	aliases map[string]string
+
+	// closureFns names functions created by ClosureInst. They use the captured
+	// ABI and must be called through the closure value, not by a direct call.
+	closureFns map[string]bool
 
 	// lines is the HIR statement line table and currentLine is the line the
 	// instructions currently being emitted belong to. columns/currentColumn are
@@ -118,12 +122,12 @@ func (l *Lowerer) localScope() bool {
 func (l *Lowerer) functionAlias(expr hir.Expression) (string, bool) {
 	switch e := expr.(type) {
 	case *hir.VarRef:
-		if _, ok := l.currentProg.Functions[e.Name]; ok {
+		if _, ok := l.currentProg.Functions[e.Name]; ok && !l.closureFns[e.Name] {
 			return e.Name, true
 		}
 	case *hir.FnLit:
 		if e.Name != "" {
-			if _, ok := l.currentProg.Functions[e.Name]; ok {
+			if _, ok := l.currentProg.Functions[e.Name]; ok && !l.closureFns[e.Name] {
 				return e.Name, true
 			}
 		}

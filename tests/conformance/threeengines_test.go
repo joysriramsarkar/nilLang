@@ -47,10 +47,7 @@ func hostAssembler(t *testing.T) (toolchain.Tool, bool) {
 var knownUnsupported = map[string]string{
 	"await":     "the emitter has no lowering for an await",
 	"task":      "the emitter has no lowering for a task",
-	"import":    "modules are not yet carried through the MIR pipeline",
-	"export":    "declarations are not yet carried through the MIR pipeline",
 	"component": "components are not yet carried through the MIR pipeline",
-	"fn(":       "a call to a function value has no lowering yet",
 }
 
 // unsupportedReason reports why a source cannot be compiled ahead of time, or "".

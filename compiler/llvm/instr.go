@@ -145,6 +145,24 @@ func (e *Emitter) emitOne(b *strings.Builder, inst mir.Instruction) error {
 	case mir.LoadVarInst:
 		return e.emitLoadVar(b, i)
 
+	case mir.BoxLocalInst:
+		return e.emitBoxLocal(b, i)
+
+	case mir.LoadFreeInst:
+		return e.emitLoadFree(b, i)
+
+	case mir.StoreFreeInst:
+		return e.emitStoreFree(b, i)
+
+	case mir.LoadFreeCellInst:
+		return e.emitLoadFreeCell(b, i)
+
+	case mir.ClosureInst:
+		return e.emitClosure(b, i)
+
+	case mir.CallValueInst:
+		return e.emitCallValue(b, i)
+
 	case mir.BinaryOpInst:
 		return e.emitBinaryOp(b, i)
 
@@ -220,7 +238,14 @@ func (e *Emitter) emitStoreVar(b *strings.Builder, i mir.StoreVarInst) error {
 		fmt.Fprintf(b, "  store i64 %s, ptr @%s, align 8\n", value, global)
 		return nil
 	}
-	fmt.Fprintf(b, "  store i64 %s, ptr %%%s, align 8\n", value, slot)
+	// A local may have been boxed for a closure. Writing the raw slot would
+	// replace the cell and split the shared binding; nil_local_set updates the
+	// cell's value and leaves the cell in place.
+	current := e.tmp("slotval")
+	updated := e.tmp("slotset")
+	fmt.Fprintf(b, "  %%%s = load i64, ptr %%%s, align 8\n", current, slot)
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_local_set(i64 %%%s, i64 %s)\n", updated, current, value)
+	fmt.Fprintf(b, "  store i64 %%%s, ptr %%%s, align 8\n", updated, slot)
 	return nil
 }
 
@@ -245,7 +270,9 @@ func (e *Emitter) emitLoadVar(b *strings.Builder, i mir.LoadVarInst) error {
 	if !ok {
 		return fmt.Errorf("llvm: loading %q, which has no slot", i.Name)
 	}
-	fmt.Fprintf(b, "  %%%s = load i64, ptr %%%s, align 8\n", tmp, slot)
+	raw := e.tmp("slotraw")
+	fmt.Fprintf(b, "  %%%s = load i64, ptr %%%s, align 8\n", raw, slot)
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_local_get(i64 %%%s)\n", tmp, raw)
 	return e.assignTo(b, i.Dest, "%"+tmp)
 }
 
@@ -254,6 +281,109 @@ func (e *Emitter) emitLoadVar(b *strings.Builder, i mir.LoadVarInst) error {
 // The operator decides the runtime function rather than the operand types, because
 // the *runtime* knows the types: the same `i64` holds an integer, a string and a
 // pointer, and only something that understands the tagging can say which `+` means.
+func (e *Emitter) emitBoxLocal(b *strings.Builder, i mir.BoxLocalInst) error {
+	slot, ok := e.current.slots[i.Name]
+	if !ok {
+		return fmt.Errorf("llvm: boxing %q, which has no slot", i.Name)
+	}
+	raw := e.tmp("boxraw")
+	cell := e.tmp("cell")
+	fmt.Fprintf(b, "  %%%s = load i64, ptr %%%s, align 8\n", raw, slot)
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_cell_box(i64 %%%s)\n", cell, raw)
+	fmt.Fprintf(b, "  store i64 %%%s, ptr %%%s, align 8\n", cell, slot)
+	return e.assignTo(b, i.Dest, "%"+cell)
+}
+
+func (e *Emitter) requireClosureArg() (string, error) {
+	if e.current == nil || e.current.closureArg == "" {
+		return "", fmt.Errorf("llvm: free-variable access outside a closure")
+	}
+	return e.current.closureArg, nil
+}
+
+func (e *Emitter) emitLoadFreeCell(b *strings.Builder, i mir.LoadFreeCellInst) error {
+	closure, err := e.requireClosureArg()
+	if err != nil {
+		return err
+	}
+	cell := e.tmp("freecell")
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_closure_capture(i64 %s, i64 %d)\n", cell, closure, i.Index)
+	return e.assignTo(b, i.Dest, "%"+cell)
+}
+
+func (e *Emitter) emitLoadFree(b *strings.Builder, i mir.LoadFreeInst) error {
+	closure, err := e.requireClosureArg()
+	if err != nil {
+		return err
+	}
+	cell := e.tmp("freecell")
+	value := e.tmp("free")
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_closure_capture(i64 %s, i64 %d)\n", cell, closure, i.Index)
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_cell_get(i64 %%%s)\n", value, cell)
+	return e.assignTo(b, i.Dest, "%"+value)
+}
+
+func (e *Emitter) emitStoreFree(b *strings.Builder, i mir.StoreFreeInst) error {
+	closure, err := e.requireClosureArg()
+	if err != nil {
+		return err
+	}
+	value, err := e.operand(i.Src)
+	if err != nil {
+		return err
+	}
+	e.flushPending(b)
+	cell := e.tmp("freecell")
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_closure_capture(i64 %s, i64 %d)\n", cell, closure, i.Index)
+	fmt.Fprintf(b, "  call i64 @nil_cell_set(i64 %%%s, i64 %s)\n", cell, value)
+	return nil
+}
+
+// buildValueArray turns operands into the Nilang array nil_call expects.
+func (e *Emitter) buildValueArray(b *strings.Builder, operands []mir.Operand) (string, error) {
+	array := e.tmp("args")
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_array_new(i64 0)\n", array)
+	for _, operand := range operands {
+		value, err := e.operand(operand)
+		if err != nil {
+			return "", err
+		}
+		e.flushPending(b)
+		fmt.Fprintf(b, "  call void @nil_array_push(i64 %%%s, i64 %s)\n", array, value)
+	}
+	return "%" + array, nil
+}
+
+func (e *Emitter) emitClosure(b *strings.Builder, i mir.ClosureInst) error {
+	captures, err := e.buildValueArray(b, i.Free)
+	if err != nil {
+		return err
+	}
+	arity := 0
+	if fn := e.program.Functions[i.Fn]; fn != nil {
+		arity = len(fn.Params)
+	}
+	closure := e.tmp("closure")
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_closure_new_captured(ptr @%s, i64 %s, i64 %d)\n",
+		closure, llvmSymbol(i.Fn), captures, arity)
+	return e.assignTo(b, i.Dest, "%"+closure)
+}
+
+func (e *Emitter) emitCallValue(b *strings.Builder, i mir.CallValueInst) error {
+	callee, err := e.operand(i.Callee)
+	if err != nil {
+		return err
+	}
+	e.flushPending(b)
+	args, err := e.buildValueArray(b, i.Args)
+	if err != nil {
+		return err
+	}
+	result := e.tmp("callval")
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_call(i64 %s, i64 %s)\n", result, callee, args)
+	return e.assignTo(b, i.Dest, "%"+result)
+}
+
 func (e *Emitter) emitBinaryOp(b *strings.Builder, i mir.BinaryOpInst) error {
 	left, err := e.operand(i.Left)
 	if err != nil {
@@ -462,6 +592,19 @@ func (e *Emitter) emitCall(b *strings.Builder, i mir.CallInst) error {
 	//
 	// The direct call is also the fast one, and it is what makes a compiled call
 	// cheaper than an interpreted one — which is the entire reason for compiling.
+	if i.Callee == "reactiveArray" {
+		array := e.tmp("reactive")
+		fmt.Fprintf(b, "  %%%s = call i64 @nil_array_new(i64 0)\n", array)
+		for _, arg := range args {
+			// arg already carries its `i64 ` type; adding another produces
+			// `i64 i64 %x`, which the assembler rejects at the value token.
+			fmt.Fprintf(b, "  call void @nil_array_push(i64 %%%s, %s)\n", array, arg)
+		}
+		tmp := e.tmp("reactive")
+		fmt.Fprintf(b, "  %%%s = call i64 @nil_reactive_array(i64 %%%s)\n", tmp, array)
+		return e.assignTo(b, i.Dest, "%"+tmp)
+	}
+
 	if i.Callee != "" && isRuntimeSymbol(i.Callee) {
 		symbol, err := builtinSymbol(i.Callee, len(i.Args))
 		if err != nil {
@@ -554,6 +697,19 @@ var runtimeBuiltins = map[string]string{
 	"unwrap":      "nil_unwrap",
 	"unwrapOr":    "nil_unwrap_or",
 	"unreachable": "nil_unreachable",
+	"signal":      "nil_signal",
+	"sget":        "nil_sget",
+	"sset":        "nil_sset",
+	"sver":        "nil_sver",
+	"store":       "nil_store",
+	"store_get":   "nil_store_get",
+	"store_set":   "nil_store_set",
+	"batch_begin": "nil_batch_begin",
+	"batch_end":   "nil_batch_end",
+	"ra_push":     "nil_ra_push",
+	"ra_len":      "nil_ra_len",
+	"ra_get":      "nil_ra_get",
+	"ra_set":      "nil_ra_set",
 }
 
 // isRuntimeSymbol reports whether a callee name is one of the runtime's own.
@@ -631,6 +787,19 @@ var builtinArity = map[string]int{
 	"unwrap":      1,
 	"unwrapOr":    2,
 	"unreachable": 1,
+	"signal":      1,
+	"sget":        1,
+	"sset":        2,
+	"sver":        1,
+	"store":       1,
+	"store_get":   2,
+	"store_set":   3,
+	"batch_begin": 0,
+	"batch_end":   0,
+	"ra_push":     2,
+	"ra_len":      1,
+	"ra_get":      2,
+	"ra_set":      3,
 }
 
 // moduleDefines reports whether this module defines a function under a name.
@@ -899,13 +1068,21 @@ func (e *Emitter) operand(op mir.Operand) (string, error) {
 			return e.emitCallbackValue(v.Name)
 		}
 
+		if global, ok := e.globalVars[v.Name]; ok {
+			tmp := e.tmp("gload")
+			e.queue(fmt.Sprintf("  %%%s = load i64, ptr @%s, align 8\n", tmp, global))
+			return "%" + tmp, nil
+		}
+
 		slot, ok := e.current.slots[v.Name]
 		if !ok {
 			return "", fmt.Errorf("llvm: reading %q, which has neither a slot nor a function of that name",
 				v.Name)
 		}
+		raw := e.tmp("vraw")
 		tmp := e.tmp("vload")
-		e.queue(fmt.Sprintf("  %%%s = load i64, ptr %%%s, align 8\n", tmp, slot))
+		e.queue(fmt.Sprintf("  %%%s = load i64, ptr %%%s, align 8\n", raw, slot))
+		e.queue(fmt.Sprintf("  %%%s = call i64 @nil_local_get(i64 %%%s)\n", tmp, raw))
 		return "%" + tmp, nil
 	}
 

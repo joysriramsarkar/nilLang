@@ -279,6 +279,12 @@ static size_t render_into(NilValue value, char *buffer, size_t capacity, size_t 
       return render_optional(value, buffer, capacity, offset, truncated);
     case NIL_OBJ_RESULT:
       return render_result(value, buffer, capacity, offset, truncated);
+    case NIL_OBJ_CELL:
+      return render_into(((NilCell *)nil_object_header(value))->value,
+                         buffer, capacity, offset, truncated);
+    case NIL_OBJ_SIGNAL:
+      return render_into(((NilReactiveSignal *)nil_object_header(value))->value,
+                         buffer, capacity, offset, truncated);
     }
     return write_text("<object>", 8, buffer, capacity, offset, truncated);
   }

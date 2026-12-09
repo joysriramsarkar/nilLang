@@ -67,7 +67,7 @@ const (
 // (L5.8) broke exactly here: the header said 2, the emitter still emitted `v1`, and
 // `TestTheVersionInTheGuardIsTheVersionInTheHeader` said so by printing both numbers
 // side by side. A version guard that is allowed to drift is not a guard.
-const ffiABIGuard = "nil_ffi_abi_v2"
+const ffiABIGuard = "nil_ffi_abi_v3"
 
 // splatOut writes the two LLVM arguments a splatted crossing needs, given a Nilang
 // value held in `raw`, and the struct to write them into.
