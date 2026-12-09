@@ -399,6 +399,8 @@ func TestTheHeaderExportsEverySymbolTheEmitterCalls(t *testing.T) {
 		runtimeIntCompare, runtimeStringCompare, runtimeArrayNew, runtimeArrayGet,
 		runtimeArraySet, runtimeMapNew, runtimeMapGet, runtimeMapSet, runtimeGetField,
 		runtimeCall, runtimeTruthy,
+		"nil_reverse", "nil_sort", "nil_index_of", "nil_has_key", "nil_keys",
+		"nil_values", "nil_is_some", "nil_unwrap_or",
 	} {
 		if _, exists := declared[name]; !exists {
 			t.Errorf("%s is called by the emitter but not declared in nil.h", name)

@@ -317,6 +317,17 @@ NilValue nil_last(NilValue list);
  * because `rest(xs)[0] = 9` must not be a way to change `xs`. */
 NilValue nil_rest(NilValue list);
 
+/* Collection helpers. `get` reuses nil_index_get: a missing key or an
+ * out-of-range position is nil in both. */
+NilValue nil_reverse(NilValue list);
+NilValue nil_sort(NilValue list);
+NilValue nil_index_of(NilValue list, NilValue needle);
+NilValue nil_has_key(NilValue map, NilValue key);
+NilValue nil_keys(NilValue map);
+NilValue nil_values(NilValue map);
+NilValue nil_is_some(NilValue value);
+NilValue nil_unwrap_or(NilValue value, NilValue fallback);
+
 NilValue nil_map_new(int64_t capacity);
 NilValue nil_map_get(NilValue map, NilValue key);
 NilValue nil_map_set(NilValue map, NilValue key, NilValue value);

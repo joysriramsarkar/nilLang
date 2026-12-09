@@ -704,3 +704,167 @@ NilValue nil_alloc(int64_t size, int64_t zeroed) {
   (void)zeroed; /* always zeroed; see nil.h */
   return nil_array_new(size);
 }
+
+/* ── Collection helpers ───────────────────────────────────────────────── */
+
+/* nil_reverse returns a new list with the elements in the opposite order. */
+NilValue nil_reverse(NilValue value) {
+  NilArray *array = array_of(value);
+  if (array == NULL) {
+    nil_panic(NIL_ERR_TYPE, "cannot reverse a value that is not a list");
+  }
+  size_t length = array->header.length;
+  NilValue result = nil_array_new((int64_t)length);
+  NilArray *out = array_of(result);
+  if (out == NULL) {
+    return NIL_TAG_NIL;
+  }
+  nil_gc_pin(value);
+  nil_gc_pin(result);
+  for (size_t i = 0; i < length; i++) {
+    out->data[i] = array->data[length - 1 - i];
+  }
+  nil_gc_unpin_all();
+  return result;
+}
+
+/* nil_index_of is the first position where `needle` appears, or -1. */
+NilValue nil_index_of(NilValue value, NilValue needle) {
+  NilArray *array = array_of(value);
+  if (array == NULL) {
+    nil_panic(NIL_ERR_TYPE, "cannot search a value that is not a list");
+  }
+  for (size_t i = 0; i < array->header.length; i++) {
+    if (map_equal(array->data[i], needle)) {
+      return nil_int_new((int64_t)i);
+    }
+  }
+  return nil_int_new(-1);
+}
+
+/* nil_has_key reports whether a map contains a key, including a key whose value
+ * is nil: presence is answered by the table slot, not by the value. */
+NilValue nil_has_key(NilValue value, NilValue key) {
+  NilMap *map = map_of(value);
+  if (map == NULL) {
+    nil_panic(NIL_ERR_TYPE, "cannot test a key on a value that is not a map");
+  }
+  if (map->count == 0) {
+    return nil_bool_new(0);
+  }
+  int found = 0;
+  map_find(map, key, &found);
+  return nil_bool_new(found);
+}
+
+static NilValue map_order_array(NilValue value, int wantValues) {
+  NilMap *map = map_of(value);
+  if (map == NULL) {
+    nil_panic(NIL_ERR_TYPE, wantValues ? "cannot list the values of a value that is not a map"
+                                       : "cannot list the keys of a value that is not a map");
+  }
+  size_t count = map->count;
+  NilValue result = nil_array_new((int64_t)count);
+  NilArray *out = array_of(result);
+  if (out == NULL) {
+    return NIL_TAG_NIL;
+  }
+  nil_gc_pin(value);
+  nil_gc_pin(result);
+  for (size_t i = 0; i < count; i++) {
+    size_t slot = map->order[i];
+    out->data[i] = wantValues ? map->values[slot] : map->keys[slot];
+  }
+  nil_gc_unpin_all();
+  return result;
+}
+
+NilValue nil_keys(NilValue value) { return map_order_array(value, 0); }
+NilValue nil_values(NilValue value) { return map_order_array(value, 1); }
+
+/* nil_is_some answers whether an optional-like value is present. The runtime's
+ * absent value is nil, so this is exactly a non-nil test. */
+NilValue nil_is_some(NilValue value) { return nil_bool_new(value != NIL_TAG_NIL); }
+
+NilValue nil_unwrap_or(NilValue value, NilValue fallback) {
+  return value == NIL_TAG_NIL ? fallback : value;
+}
+
+/* sort_kind classifies a homogeneous list: 1 integer, 2 float, 3 string. */
+static int sort_kind(NilArray *array) {
+  if (array->header.length == 0) {
+    return 0;
+  }
+  NilValue first = array->data[0];
+  int kind;
+  if (nil_is_string(first)) {
+    kind = 3;
+  } else if (nil_is_float(first)) {
+    kind = 2;
+  } else if (nil_is_number(first)) {
+    kind = 1;
+  } else {
+    nil_panic(NIL_ERR_TYPE, "sort supports numbers and strings, not that value");
+  }
+  for (size_t i = 1; i < array->header.length; i++) {
+    NilValue item = array->data[i];
+    int matches = kind == 3 ? nil_is_string(item)
+                            : (kind == 2 ? nil_is_float(item)
+                                         : (nil_is_number(item) && !nil_is_float(item)));
+    if (!matches) {
+      nil_panic(NIL_ERR_TYPE, "sort cannot order mixed element types");
+    }
+  }
+  return kind;
+}
+
+static int sort_less(NilValue a, NilValue b, int kind) {
+  if (kind == 3) {
+    NilString *left = (NilString *)nil_object_header(a);
+    NilString *right = (NilString *)nil_object_header(b);
+    size_t shorter = left->header.length < right->header.length ? left->header.length
+                                                                : right->header.length;
+    int order = memcmp(left->data, right->data, shorter);
+    if (order != 0) {
+      return order < 0;
+    }
+    return left->header.length < right->header.length;
+  }
+  double left = kind == 2 ? nil_float_value(a) : (double)nil_int_value(a);
+  double right = kind == 2 ? nil_float_value(b) : (double)nil_int_value(b);
+  return left < right;
+}
+
+/* nil_sort returns a new list sorted by value. It is insertion sort on purpose:
+ * the conformance corpus and ordinary configuration lists are small, and a
+ * comparison function that does not need a global sort context keeps this
+ * re-entrant. */
+NilValue nil_sort(NilValue value) {
+  NilArray *array = array_of(value);
+  if (array == NULL) {
+    nil_panic(NIL_ERR_TYPE, "cannot sort a value that is not a list");
+  }
+  int kind = sort_kind(array);
+  size_t length = array->header.length;
+  NilValue result = nil_array_new((int64_t)length);
+  NilArray *out = array_of(result);
+  if (out == NULL) {
+    return NIL_TAG_NIL;
+  }
+  nil_gc_pin(value);
+  nil_gc_pin(result);
+  if (length > 0) {
+    memcpy(out->data, array->data, length * sizeof(NilValue));
+  }
+  for (size_t i = 1; i < length; i++) {
+    NilValue item = out->data[i];
+    size_t j = i;
+    while (j > 0 && sort_less(item, out->data[j - 1], kind)) {
+      out->data[j] = out->data[j - 1];
+      j--;
+    }
+    out->data[j] = item;
+  }
+  nil_gc_unpin_all();
+  return result;
+}

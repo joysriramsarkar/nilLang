@@ -41,12 +41,6 @@ type ConformanceCase struct {
 	SkipAOT string
 }
 
-// checkedCollectionAOT is the recorded AOT gap for get/reverse/sort/keys/values/
-// indexOf/hasKey. The two Go engines run them; the C runtime has no symbols for
-// them yet, so the ahead-of-time case is skipped with a named reason rather than
-// being absent from the corpus.
-const checkedCollectionAOT = "checked collection builtins are not lowered ahead of time yet"
-
 // errorMessageOf extracts the message from either error shape the evaluator can
 // return: a categorised *object.RuntimeError or a legacy bare *object.Error.
 func errorMessageOf(obj object.Object) string {
@@ -317,7 +311,6 @@ var conformanceCases = []ConformanceCase{
 			unwrapOr(get(checked, 1), -1);
 			`,
 		Expected: int64(20),
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Checked Array Indexing Missing",
@@ -326,7 +319,6 @@ var conformanceCases = []ConformanceCase{
 			unwrapOr(get(checked, 9), -1);
 			`,
 		Expected: int64(-1),
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Checked Hash Lookup Missing",
@@ -335,7 +327,6 @@ var conformanceCases = []ConformanceCase{
 			unwrapOr(get(checked, "b"), -1);
 			`,
 		Expected: int64(-1),
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Checked Indexing Returns Some",
@@ -344,7 +335,6 @@ var conformanceCases = []ConformanceCase{
 			isSome(get(checked, 0));
 			`,
 		Expected: true,
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Collection Reverse",
@@ -353,7 +343,6 @@ var conformanceCases = []ConformanceCase{
 			reversed[0];
 			`,
 		Expected: int64(3),
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Collection Sort",
@@ -362,19 +351,16 @@ var conformanceCases = []ConformanceCase{
 			sorted[0];
 			`,
 		Expected: int64(1),
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name:     "Collection IndexOf",
 		Source:   `indexOf([10, 20], 20);`,
 		Expected: int64(1),
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name:     "Collection HasKey",
 		Source:   `hasKey({"a": 1}, "a");`,
 		Expected: true,
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Collection Keys Preserve Insertion Order",
@@ -383,7 +369,6 @@ var conformanceCases = []ConformanceCase{
 			keys(table)[0];
 			`,
 		Expected: "b",
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Collection Values Preserve Insertion Order",
@@ -392,7 +377,6 @@ var conformanceCases = []ConformanceCase{
 			values(table)[1];
 			`,
 		Expected: int64(1),
-		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Higher-Order Function Passing",

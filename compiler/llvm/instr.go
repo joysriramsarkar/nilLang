@@ -504,12 +504,21 @@ func (e *Emitter) emitCall(b *strings.Builder, i mir.CallInst) error {
 // its own function, and a lookup that guessed would silently give it the
 // runtime's instead — in a language where `str` is a perfectly good name.
 var runtimeBuiltins = map[string]string{
-	"first":  "nil_first",
-	"last":   "nil_last",
-	"rest":   "nil_rest",
-	"str":    "nil_to_str",
-	"isNull": "nil_is_null",
-	"substr": "nil_substr",
+	"first":    "nil_first",
+	"last":     "nil_last",
+	"rest":     "nil_rest",
+	"str":      "nil_to_str",
+	"isNull":   "nil_is_null",
+	"substr":   "nil_substr",
+	"reverse":  "nil_reverse",
+	"sort":     "nil_sort",
+	"indexOf":  "nil_index_of",
+	"hasKey":   "nil_has_key",
+	"keys":     "nil_keys",
+	"values":   "nil_values",
+	"get":      "nil_index_get",
+	"isSome":   "nil_is_some",
+	"unwrapOr": "nil_unwrap_or",
 }
 
 // isRuntimeSymbol reports whether a callee name is one of the runtime's own.
@@ -561,11 +570,20 @@ func builtinSymbol(name string, arity int) (string, error) {
 // table has no fixed count — `substr` is the only one today, and it is handled
 // above because its two forms are different functions.
 var builtinArity = map[string]int{
-	"first":  1,
-	"last":   1,
-	"rest":   1,
-	"str":    1,
-	"isNull": 1,
+	"first":    1,
+	"last":     1,
+	"rest":     1,
+	"str":      1,
+	"isNull":   1,
+	"reverse":  1,
+	"sort":     1,
+	"indexOf":  2,
+	"hasKey":   2,
+	"keys":     1,
+	"values":   1,
+	"get":      2,
+	"isSome":   1,
+	"unwrapOr": 2,
 }
 
 // moduleDefines reports whether this module defines a function under a name.

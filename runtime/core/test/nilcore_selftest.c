@@ -729,6 +729,59 @@ static void test_language_answers(void) {
   check_text("the two-argument substr with a negative start counts from the end",
              nil_substr_from(nil_string_lit("abcdef", 6), -2), "ef");
 }
+/* Collection helpers added for the language's standard surface. The three
+ * engines share this runtime for the compiled path, so an off-by-one here is a
+ * disagreement the conformance suite would report as a backend bug. */
+static void test_collection_helpers(void) {
+  NilValue xs = nil_array_new(0);
+  nil_array_push(xs, nil_int_new(1));
+  nil_array_push(xs, nil_int_new(2));
+  nil_array_push(xs, nil_int_new(3));
+
+  NilValue reversed = nil_reverse(xs);
+  check_value("reverse keeps the last first", nil_array_get(reversed, nil_int_new(0)), 3);
+  check_value("reverse keeps the first last", nil_array_get(reversed, nil_int_new(2)), 1);
+  check("reverse returns a new list", reversed != xs);
+  check_value("the original list is unchanged", nil_array_get(xs, nil_int_new(0)), 1);
+
+  check_value("indexOf finds a value", nil_index_of(xs, nil_int_new(2)), 1);
+  check_value("indexOf reports a miss", nil_index_of(xs, nil_int_new(9)), -1);
+
+  NilValue unsorted = nil_array_new(0);
+  nil_array_push(unsorted, nil_int_new(3));
+  nil_array_push(unsorted, nil_int_new(1));
+  nil_array_push(unsorted, nil_int_new(2));
+  NilValue sorted = nil_sort(unsorted);
+  check_value("sort orders integers", nil_array_get(sorted, nil_int_new(0)), 1);
+  check_value("sort keeps the largest last", nil_array_get(sorted, nil_int_new(2)), 3);
+
+  NilValue words = nil_array_new(0);
+  nil_array_push(words, nil_string_lit("c", 1));
+  nil_array_push(words, nil_string_lit("a", 1));
+  nil_array_push(words, nil_string_lit("b", 1));
+  NilValue sortedWords = nil_sort(words);
+  check_text("sort orders strings", nil_array_get(sortedWords, nil_int_new(0)), "a");
+
+  NilValue record = nil_map_new(0);
+  nil_map_set(record, nil_string_lit("b", 1), nil_int_new(2));
+  nil_map_set(record, nil_string_lit("a", 1), nil_int_new(1));
+  check_bool("hasKey finds a key", nil_has_key(record, nil_string_lit("a", 1)), 1);
+  check_bool("hasKey reports a missing key", nil_has_key(record, nil_string_lit("z", 1)), 0);
+
+  NilValue keys = nil_keys(record);
+  check_text("keys preserves insertion order", nil_array_get(keys, nil_int_new(0)), "b");
+  NilValue values = nil_values(record);
+  check_value("values preserves insertion order", nil_array_get(values, nil_int_new(1)), 1);
+
+  check_value("get reads an array element", nil_index_get(xs, nil_int_new(1)), 2);
+  check("get reports a missing position as nil", nil_index_get(xs, nil_int_new(9)) == NIL_TAG_NIL);
+
+  check_bool("isSome is false for nil", nil_is_some(NIL_TAG_NIL), 0);
+  check_bool("isSome is true for a value", nil_is_some(nil_int_new(1)), 1);
+  check_value("unwrapOr returns the value", nil_unwrap_or(nil_int_new(7), nil_int_new(-1)), 7);
+  check_value("unwrapOr returns the fallback for nil", nil_unwrap_or(NIL_TAG_NIL, nil_int_new(-1)), -1);
+}
+
 int main(void) {
 
   /* Unbuffered, so that a crash does not take the report with it. * A test harness whose output
@@ -749,6 +802,7 @@ int main(void) {
   test_indexing();
   test_allocation();
   test_language_answers();
+  test_collection_helpers();
   test_errors();
   printf("failures %d\n", failures);
   return failures == 0 ? 0 : 1;
