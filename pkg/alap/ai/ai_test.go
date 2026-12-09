@@ -37,7 +37,7 @@ func TestVerifiedNoveltyPipeline(t *testing.T) {
 		Status:      StatusExperimental,
 		SourceCode:  `component SaveToCloudButton { render { return {"type": "Button", "label": "Save to Cloud"}; } }`,
 		Tests:       `assert(true);`,
-		Permissions: []string{"Network"},
+		Permissions: []string{"Clock"},
 	}
 
 	report := pipeline.Verify(proposal)
@@ -93,6 +93,16 @@ func TestVerifiedNoveltyPipelineRefusesUnevidencedProposals(t *testing.T) {
 				SourceCode:  `component Root { render { return {"type": "Page"}; } }`,
 				Tests:       `assert(true);`,
 				Permissions: []string{"RawRoot"},
+			},
+			status: StatusRejected,
+		},
+		{
+			name: "unsandboxed network capability",
+			prop: &ComponentProposal{
+				Name:        "Cloud",
+				SourceCode:  `component Cloud { render { return {"type": "Page"}; } }`,
+				Tests:       `assert(true);`,
+				Permissions: []string{"Network"},
 			},
 			status: StatusRejected,
 		},
