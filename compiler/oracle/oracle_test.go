@@ -215,7 +215,7 @@ func TestVerifiedNoveltyRefusesUnsandboxedCapabilities(t *testing.T) {
 			if report.FinalState == StateVerified {
 				t.Fatalf("a proposal requesting %s was certified without an OS sandbox", capName)
 			}
-			if !strings.Contains(stageMessage(report, 5), "no OS sandbox") {
+			if !strings.Contains(stageMessage(report, 5), "sandbox policy") {
 				t.Fatalf("expected a stage-5 sandbox refusal for %s, got %q", capName, stageMessage(report, 5))
 			}
 		})

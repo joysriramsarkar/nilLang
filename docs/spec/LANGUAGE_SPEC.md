@@ -606,12 +606,24 @@ Stage 4 is an execution gate, not a syntax gate:
 - The suite runs on the evaluator and again through the canonical MIR/VM path,
   so a backend disagreement is a verification failure.
 
-Stage 5 is a refusal gate because the verifier runs in-process. A proposal may
-request only core, stdout/stderr, clock, random, crypto and async. Process,
-filesystem, network, database, device, camera, location, clipboard, environment
-and UI capabilities are refused: there is no OS sandbox around the evaluator,
-so granting them would be a claim the verifier cannot enforce. Test execution is
-bounded by four independent limits: a 30-second cancellation deadline, a
+Stage 4 runs in a child process, not in the verifier: the binary re-executes
+itself with a sandbox marker and an init hook runs the suite there. The child has
+a temporary working directory, a minimal environment, its own process group and
+stdout reserved for the verdict (proposal output goes to stderr). The parent
+enforces a wall-clock deadline with a grace period and kills the process group if
+the child ignores it. Unix adds rlimits and, on Linux, a seccomp blacklist for
+process creation, networking, mounts, namespaces, keyrings, module loading, bpf,
+perf, userfaultfd and io_uring; file writes are refused by `RLIMIT_FSIZE=0`.
+Windows assigns the child to a Job Object with one active process and memory and
+user-time ceilings. See `docs/spec/SANDBOX.md`.
+
+Stage 5 is defence in depth. A proposal may request only core, stdout/stderr,
+clock, random, crypto and async. Process, filesystem, network, database, device,
+camera, location, clipboard, environment and UI capabilities are refused even
+though the process boundary now blocks most of their effects, because the
+language gate is what the verifier can state and test.
+
+Test execution is bounded by four independent limits: a 30-second deadline, a
 50-million step/instruction budget, a 256 MiB accounted-allocation budget, and a
 512 MiB sampled live-heap ceiling. The step and memory counters are shared by
 the evaluator and the VM, so a proposal cannot spend the whole allowance on one
@@ -619,12 +631,9 @@ engine and start over on the other. The accounted figure covers literals,
 builtin results and concatenation; the live-heap ceiling samples
 `runtime.MemStats` as a backstop for allocations the accounting cannot see. A
 sample can miss a burst that ends between polls, so it is a ceiling, not an
-allocator guarantee. `exec` owns a 60-second child-process deadline and kills
-the child on expiry; other blocking host calls are refused with their
-capability, so the verifier never reaches them. A panic raised while executing a
-suite is recovered and reported as a stage-4 failure rather than taking the
-verifier process with it. Do not run untrusted proposals in a privileged process
-on the strength of this pipeline: there is still no OS sandbox.
+allocator guarantee. A panic raised while executing a suite is recovered inside
+the child and reported as a stage-4 failure rather than taking the verifier with
+it.
 
 ---
 

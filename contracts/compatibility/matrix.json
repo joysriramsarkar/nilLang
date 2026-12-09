@@ -73,6 +73,18 @@
       }
     },
 
+    "verifier": {
+      "description": "Verified-Novelty sandboxed test execution.",
+      "status": "partial",
+      "features": {
+        "sandbox_execution": {
+          "status": "stable",
+          "evidence": "pkg/sandbox/sandbox_test.go, compiler/oracle/oracle_test.go, docs/spec/SANDBOX.md",
+          "limitations": "Linux uses rlimits and a seccomp blacklist; Windows uses a Job Object; macOS uses rlimits and a process group. Kernel exploits, side channels and Go-runtime memory bugs are outside the boundary."
+        }
+      }
+    },
+
     "aot": {
       "description": "Ahead-of-time native compilation.",
       "status": "experimental",
