@@ -773,8 +773,20 @@ static void test_collection_helpers(void) {
   NilValue values = nil_values(record);
   check_value("values preserves insertion order", nil_array_get(values, nil_int_new(1)), 1);
 
-  check_value("get reads an array element", nil_index_get(xs, nil_int_new(1)), 2);
-  check("get reports a missing position as nil", nil_index_get(xs, nil_int_new(9)) == NIL_TAG_NIL);
+  NilValue present = nil_get(xs, nil_int_new(1));
+  check_bool("get reports a present element as some", nil_is_some(present), 1);
+  check_value("get unwraps a present element", nil_unwrap_or(present, nil_int_new(-1)), 2);
+  NilValue missing = nil_get(xs, nil_int_new(9));
+  check_bool("get reports a missing position as none", nil_is_some(missing), 0);
+  check_value("get uses the fallback for a missing position",
+              nil_unwrap_or(missing, nil_int_new(-1)), -1);
+
+  /* A present nil is not the same as a missing key. */
+  NilValue holdsNil = nil_map_new(0);
+  nil_map_set(holdsNil, nil_string_lit("n", 1), NIL_TAG_NIL);
+  NilValue someNil = nil_get(holdsNil, nil_string_lit("n", 1));
+  check_bool("get distinguishes a present nil from a missing key", nil_is_some(someNil), 1);
+  check("a present nil unwraps as nil", nil_unwrap_or(someNil, nil_int_new(7)) == NIL_TAG_NIL);
 
   check_bool("isSome is false for nil", nil_is_some(NIL_TAG_NIL), 0);
   check_bool("isSome is true for a value", nil_is_some(nil_int_new(1)), 1);

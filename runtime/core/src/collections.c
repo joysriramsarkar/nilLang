@@ -782,12 +782,97 @@ static NilValue map_order_array(NilValue value, int wantValues) {
 NilValue nil_keys(NilValue value) { return map_order_array(value, 0); }
 NilValue nil_values(NilValue value) { return map_order_array(value, 1); }
 
-/* nil_is_some answers whether an optional-like value is present. The runtime's
- * absent value is nil, so this is exactly a non-nil test. */
-NilValue nil_is_some(NilValue value) { return nil_bool_new(value != NIL_TAG_NIL); }
+/* nil_some / nil_none build an optional. The payload is pinned across the
+ * allocation that creates the optional: nil_object_new can collect, and the
+ * caller's C local is not a GC root. */
+static NilValue optional_new(NilValue value, int has_value) {
+  NilOptional *optional =
+      (NilOptional *)nil_object_new(NIL_OBJ_OPTIONAL, sizeof(NilOptional));
+  if (optional == NULL) {
+    return NIL_TAG_NIL;
+  }
+  optional->value = has_value ? value : NIL_TAG_NIL;
+  optional->has_value = has_value;
+  return nil_object_pointer(optional);
+}
+
+NilValue nil_some(NilValue value) {
+  nil_gc_pin(value);
+  NilValue result = optional_new(value, 1);
+  nil_gc_unpin_all();
+  return result;
+}
+
+NilValue nil_none(void) { return optional_new(NIL_TAG_NIL, 0); }
+
+/* nil_is_some answers whether an optional is present. A non-optional value is
+ * treated as present, which keeps the builtin useful if a dynamic value reaches
+ * it; the static type checker only admits optionals. */
+NilValue nil_is_some(NilValue value) {
+  if (nil_object_kind(value) == NIL_OBJ_OPTIONAL) {
+    return nil_bool_new(((NilOptional *)nil_object_header(value))->has_value);
+  }
+  return nil_bool_new(value != NIL_TAG_NIL);
+}
 
 NilValue nil_unwrap_or(NilValue value, NilValue fallback) {
+  if (nil_object_kind(value) == NIL_OBJ_OPTIONAL) {
+    NilOptional *optional = (NilOptional *)nil_object_header(value);
+    return optional->has_value ? optional->value : fallback;
+  }
   return value == NIL_TAG_NIL ? fallback : value;
+}
+
+/* nil_get is the checked read. It distinguishes absence from a present nil, so
+ * `get(h, "k")` on a map holding nil is Some(nil), while a missing key is None. */
+NilValue nil_get(NilValue container, NilValue key) {
+  NilValue value = NIL_TAG_NIL;
+  int present = 0;
+
+  switch (nil_object_kind(container)) {
+  case NIL_OBJ_ARRAY: {
+    if (!nil_is_number(key)) {
+      nil_panic(NIL_ERR_TYPE, "cannot index a list with something that is not a position");
+    }
+    NilArray *array = array_of(container);
+    int64_t position = nil_int_value(key);
+    if (position >= 0 && position < (int64_t)array->header.length) {
+      value = array->data[position];
+      present = 1;
+    }
+    break;
+  }
+
+  case NIL_OBJ_MAP: {
+    NilMap *map = map_of(container);
+    if (map->count != 0) {
+      int found = 0;
+      size_t slot = map_find(map, key, &found);
+      if (found) {
+        value = map->values[slot];
+        present = 1;
+      }
+    }
+    break;
+  }
+
+  case NIL_OBJ_STRING:
+    value = nil_index_string(container, key);
+    present = value != NIL_TAG_NIL;
+    break;
+
+  default:
+    nil_panic(NIL_ERR_TYPE, "cannot get from a value that is not a list, a map or a string");
+  }
+
+  if (!present) {
+    return nil_none();
+  }
+  nil_gc_pin(container);
+  nil_gc_pin(value);
+  NilValue result = optional_new(value, 1);
+  nil_gc_unpin_all();
+  return result;
 }
 
 /* sort_kind classifies a homogeneous list: 1 integer, 2 float, 3 string. */
@@ -835,10 +920,34 @@ static int sort_less(NilValue a, NilValue b, int kind) {
   return left < right;
 }
 
-/* nil_sort returns a new list sorted by value. It is insertion sort on purpose:
- * the conformance corpus and ordinary configuration lists are small, and a
- * comparison function that does not need a global sort context keeps this
- * re-entrant. */
+/* merge_pass is one bottom-up merge step. It is stable: the right run only wins
+ * when it is strictly smaller, so equal elements keep their original order. */
+static void merge_pass(NilValue *source, NilValue *target, size_t length, size_t width,
+                       int kind) {
+  for (size_t start = 0; start < length; start += width * 2) {
+    size_t middle = start + width < length ? start + width : length;
+    size_t end = start + width * 2 < length ? start + width * 2 : length;
+    size_t left = start;
+    size_t right = middle;
+    size_t out = start;
+    while (left < middle && right < end) {
+      if (sort_less(source[right], source[left], kind)) {
+        target[out++] = source[right++];
+      } else {
+        target[out++] = source[left++];
+      }
+    }
+    while (left < middle) {
+      target[out++] = source[left++];
+    }
+    while (right < end) {
+      target[out++] = source[right++];
+    }
+  }
+}
+
+/* nil_sort returns a new list sorted by value. Bottom-up merge sort keeps this
+ * O(n log n) without a comparison context in a global, so it stays re-entrant. */
 NilValue nil_sort(NilValue value) {
   NilArray *array = array_of(value);
   if (array == NULL) {
@@ -856,14 +965,28 @@ NilValue nil_sort(NilValue value) {
   if (length > 0) {
     memcpy(out->data, array->data, length * sizeof(NilValue));
   }
-  for (size_t i = 1; i < length; i++) {
-    NilValue item = out->data[i];
-    size_t j = i;
-    while (j > 0 && sort_less(item, out->data[j - 1], kind)) {
-      out->data[j] = out->data[j - 1];
-      j--;
+  if (length > 1) {
+    NilValue *scratch = (NilValue *)malloc(length * sizeof(NilValue));
+    if (scratch == NULL) {
+      nil_gc_unpin_all();
+      nil_panic(NIL_ERR_OOM, "out of memory sorting a list");
     }
-    out->data[j] = item;
+    NilValue *source = out->data;
+    NilValue *target = scratch;
+    for (size_t width = 1; width < length;) {
+      merge_pass(source, target, length, width, kind);
+      NilValue *swap = source;
+      source = target;
+      target = swap;
+      if (width > length / 2) {
+        break;
+      }
+      width *= 2;
+    }
+    if (source != out->data) {
+      memcpy(out->data, source, length * sizeof(NilValue));
+    }
+    free(scratch);
   }
   nil_gc_unpin_all();
   return result;

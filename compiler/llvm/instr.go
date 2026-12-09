@@ -516,7 +516,7 @@ var runtimeBuiltins = map[string]string{
 	"hasKey":   "nil_has_key",
 	"keys":     "nil_keys",
 	"values":   "nil_values",
-	"get":      "nil_index_get",
+	"get":      "nil_get",
 	"isSome":   "nil_is_some",
 	"unwrapOr": "nil_unwrap_or",
 }

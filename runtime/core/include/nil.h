@@ -101,6 +101,17 @@ typedef struct NilBox {
   int64_t value;
 } NilBox;
 
+/* An optional value: a present payload or an absent one.
+ *
+ * A separate object rather than nil, because `get` on a map that stores nil must
+ * be distinguishable from a missing key. The compiler path needs that property
+ * to agree with the interpreter's Some(null) / None. */
+typedef struct NilOptional {
+  NilObject header;
+  NilValue value;
+  int has_value;
+} NilOptional;
+
 /* A list: the header, then its elements. */
 typedef struct NilArray {
   NilObject header;
@@ -191,6 +202,7 @@ typedef struct NilBuilder {
 #define NIL_OBJ_CLOSURE 4
 #define NIL_OBJ_INTBOX 5
 #define NIL_OBJ_FLOATBOX 6
+#define NIL_OBJ_OPTIONAL 7
 
 /* ── Exit codes ───────────────────────────────────────────────────────── */
 
@@ -325,8 +337,15 @@ NilValue nil_index_of(NilValue list, NilValue needle);
 NilValue nil_has_key(NilValue map, NilValue key);
 NilValue nil_keys(NilValue map);
 NilValue nil_values(NilValue map);
+NilValue nil_some(NilValue value);
+NilValue nil_none(void);
 NilValue nil_is_some(NilValue value);
 NilValue nil_unwrap_or(NilValue value, NilValue fallback);
+
+/* `get(container, key)` is the checked read: a missing key or an out-of-range
+ * position is `None`, and a present value is `Some(value)` even when the value
+ * itself is nil. */
+NilValue nil_get(NilValue container, NilValue key);
 
 NilValue nil_map_new(int64_t capacity);
 NilValue nil_map_get(NilValue map, NilValue key);

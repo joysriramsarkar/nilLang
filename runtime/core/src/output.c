@@ -209,6 +209,21 @@ static size_t render_map(NilValue value, char *buffer, size_t capacity, size_t o
   return written;
 }
 
+/* render_optional matches the interpreter's Optional.Inspect: Some(value) or
+ * None. The payload is rendered with the same function, so a nested optional or
+ * collection keeps the single rendering rule. */
+static size_t render_optional(NilValue value, char *buffer, size_t capacity, size_t offset,
+                              int *truncated) {
+  NilOptional *optional = (NilOptional *)nil_object_header(value);
+  if (!optional->has_value) {
+    return write_text("None", 4, buffer, capacity, offset, truncated);
+  }
+  size_t written = write_text("Some(", 5, buffer, capacity, offset, truncated);
+  written += render_into(optional->value, buffer, capacity, offset + written, truncated);
+  written += write_text(")", 1, buffer, capacity, offset + written, truncated);
+  return written;
+}
+
 static size_t render_into(NilValue value, char *buffer, size_t capacity, size_t offset,
                           int *truncated) {
   switch (value & NIL_TAG_MASK) {
@@ -250,6 +265,8 @@ static size_t render_into(NilValue value, char *buffer, size_t capacity, size_t 
       return render_map(value, buffer, capacity, offset, truncated);
     case NIL_OBJ_CLOSURE:
       return write_text("<function>", 10, buffer, capacity, offset, truncated);
+    case NIL_OBJ_OPTIONAL:
+      return render_optional(value, buffer, capacity, offset, truncated);
     }
     return write_text("<object>", 8, buffer, capacity, offset, truncated);
   }
@@ -384,6 +401,12 @@ static void builder_append_value(NilBuilder *builder, NilValue value) {
     case NIL_OBJ_MAP:
       written = snprintf(scratch, sizeof(scratch), "{...}");
       break;
+    case NIL_OBJ_OPTIONAL: {
+      char text[128];
+      int64_t length = nil_render(value, text, (int64_t)sizeof(text));
+      builder_append(builder, text, (size_t)length);
+      return;
+    }
     default:
       written = snprintf(scratch, sizeof(scratch), "<object>");
       break;

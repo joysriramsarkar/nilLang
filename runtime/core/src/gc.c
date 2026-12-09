@@ -326,6 +326,14 @@ static void mark_object(NilObject *object) {
     break;
   }
 
+  case NIL_OBJ_OPTIONAL: {
+    NilOptional *optional = (NilOptional *)object;
+    if (optional->has_value && is_object_pointer(optional->value)) {
+      mark_object(nil_object_header(optional->value));
+    }
+    break;
+  }
+
   case NIL_OBJ_INTBOX:
   case NIL_OBJ_FLOATBOX:
   default:
