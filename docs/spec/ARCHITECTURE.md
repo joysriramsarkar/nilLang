@@ -106,4 +106,8 @@ The architecture treats Artificial Intelligence as a primary software creator an
    - `EXPERIMENTAL`: Novel AI-generated component pending formal certification.
    - `VERIFIED`: Proven safe and conformant through the 6-stage test and sandbox pipeline.
    - `STABLE`: Production-certified element locked for standard deployment.
-3. **Verified Novelty Pipeline**: Unlocks rapid AI-driven innovation while ensuring zero security regressions and 100% type soundness.
+3. **Verified Novelty Pipeline**: Parses, type-checks, lowers, executes the
+   proposal's assertions on both the evaluator and canonical MIR/VM path, and
+   refuses capabilities the in-process verifier cannot enforce. It is a strong
+   gate, not a proof: there is no OS sandbox, timeout or resource limit yet, so
+   untrusted proposals must not run in a privileged process.

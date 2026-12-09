@@ -151,17 +151,20 @@ A type `S` is assignable to `T` (written `S <: T`) if and only if:
 2. **Top Type**: `T` is `Any`.
 3. **Optional Wrapping**: `T` is `?U` and `S` is assignable to `U`, or `S` is `Null`.
 4. **Union Inclusion**: `T` is `Union(T_1 | ... | T_n)` and `S` is assignable to at least one `T_i`.
-5. **Mutable Collection Invariance**: for `Array<T>` and `Hash<K, V>` a concrete
-   element type is *not* assignable to an `Any` parameter in the target. Aliasing
-   `Array<Int>` as `Array<Any>` would let a write through the wider name put a
-   `String` into storage every other holder believes is `Array<Int>`; there is no
-   read-only view yet, so the write is refused at the assignment. A literal has no
-   separate identity to alias, so `let xs: Array<Any> = [1, 2]` remains accepted.
-   `Array<Any>` to `Array<T>` remains accepted: it is the direction an empty or
-   mixed literal is inferred in, and it cannot alias concrete storage because no
-   concrete collection is being widened. That is the inference boundary described
-   in §6. Other generics (`Result`, `Optional`, `Future`, `Channel`) are not
-   written through and keep the `Any` wildcard.
+5. **Mutable Collection Invariance**: for `Array<T>` and `Hash<K, V>`, element
+   types are invariant in *both* directions. Aliasing `Array<Int>` as `Array<Any>`
+   would let a write through the wider name put a `String` into storage every
+   other holder believes is `Array<Int>`. The reverse alias (`Array<Any>` as
+   `Array<Int>`) is equally unsound: the same storage then has a name that
+   promises `Int` while another name may still write a `String`. Both are refused
+   at the assignment.
+   A literal has no separate identity to alias, so `let xs: Array<Any> = [1, 2]`
+   remains accepted; `checkAssignable` validates the literal's own elements
+   through `collectionLiteralAssignable`. An `Any` against an unresolved type
+   variable also remains assignable, because a generic body returning `Array<T>`
+   from an empty literal has not made a concrete promise yet. Other generics
+   (`Result`, `Optional`, `Future`, `Channel`) are not written through and keep
+   the `Any` wildcard.
 6. **Function Subtyping (Contravariant Parameters, Covariant Return)**:
    `fn(P_s) -> R_s <: fn(P_t) -> R_t` if `P_t <: P_s` and `R_s <: R_t`.
 
@@ -386,6 +389,14 @@ fn push<T>(items: Array<T>, item: T) -> Array<T>;
 fn first<T>(items: Array<T>) -> ?T;
 fn last<T>(items: Array<T>) -> ?T;
 fn rest<T>(items: Array<T>) -> Array<T>;
+fn reverse<T>(items: Array<T>) -> Array<T>;
+fn sort<T>(items: Array<T>) -> Array<T>;          // T is Int, Float or String
+fn indexOf<T>(items: Array<T>, value: T) -> Int;
+fn keys<K, V>(table: Hash<K, V>) -> Array<K>;
+fn values<K, V>(table: Hash<K, V>) -> Array<V>;
+fn hasKey<K, V>(table: Hash<K, V>, key: K) -> Bool;
+fn get<T>(items: Array<T>, index: Int) -> ?T;
+fn get<K, V>(table: Hash<K, V>, key: K) -> ?V;
 
 // Type Reflection
 fn type(value: Any) -> String;

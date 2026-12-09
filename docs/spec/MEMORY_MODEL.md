@@ -30,11 +30,21 @@ NilLang provides strict memory safety for all user-level code:
 - **No Use-After-Free**: Object lifetimes are managed automatically; dangling pointers cannot be created in safe code.
 - **No Buffer Overruns**: Array access is bounds-checked at runtime.
 
+Reclamation in Nilang 0.1 is delegated to the host Go garbage collector. The
+language does not currently promise its own heap reclamation, deterministic
+destruction, or a finalizer; the `runtime/gc` collector described below is an
+optional instrumentation layer. This is a deliberate 0.1 boundary, not an
+implementation detail: a Nilang program that depends on its own collector
+reclaiming a value is depending on something the runtime does not provide.
+
 ---
 
-## 2. Tracing Garbage Collection Architecture
+## 2. Tracing Garbage Collection Architecture (instrumentation)
 
-NilLang utilizes an exact tracing garbage collector for managing dynamic heap objects (arrays, hashes, closures, strings, components, and tasks).
+The optional `runtime/gc` collector performs exact tracing over the object graph
+it is given (arrays, hashes, closures, strings, components, and tasks) so the VM
+can report reachability and heap statistics. It does not own the allocator and
+does not free Go heap memory; see §0.
 
 ### 2.1 Root Set
 The garbage collector identifies live objects by traversing all references originating from the root set:

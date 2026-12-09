@@ -596,6 +596,24 @@ Proposal (EXPERIMENTAL)
    └─► Stage 6: Certification & Ed25519 Signing ──► Status: VERIFIED / STABLE
 ```
 
+Stage 4 is an execution gate, not a syntax gate:
+
+- A proposal with no test suite, no assertions, a non-parseable suite, or a
+  failing assertion cannot reach Verified.
+- Assertions are counted when they **execute**, not when the token appears in
+  the source. A helper containing `assert(false)` that is never called does not
+  certify anything.
+- The suite runs on the evaluator and again through the canonical MIR/VM path,
+  so a backend disagreement is a verification failure.
+
+Stage 5 is a refusal gate because the verifier runs in-process. A proposal may
+request only core, stdout/stderr, clock, random, crypto and async. Process,
+filesystem, network, database, device, camera, location, clipboard, environment
+and UI capabilities are refused: there is no OS sandbox around the evaluator,
+so granting them would be a claim the verifier cannot enforce. A timeout or
+resource limit for pathological test bodies is not implemented; do not run
+untrusted proposals in a privileged process on the strength of this pipeline.
+
 ---
 
 ## 8. WebAssembly (Experimental Target)

@@ -3,8 +3,16 @@ name: Race Detector
 # The concurrency contract is only as strong as the evidence behind it. A race
 # can pass every functional test and still corrupt a shared environment, a hash,
 # or task bookkeeping. This runs the concurrency-sensitive packages under -race
-# on a schedule and on demand.
+# on every pull request and push to main, on a schedule, and on demand.
+#
+# The full `go test -race ./...` already runs in ci.yml; this workflow keeps the
+# narrower concurrency set as its own visible gate so a race in the task runtime
+# is not buried inside the general test job.
 on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
