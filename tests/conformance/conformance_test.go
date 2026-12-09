@@ -41,6 +41,12 @@ type ConformanceCase struct {
 	SkipAOT string
 }
 
+// checkedCollectionAOT is the recorded AOT gap for get/reverse/sort/keys/values/
+// indexOf/hasKey. The two Go engines run them; the C runtime has no symbols for
+// them yet, so the ahead-of-time case is skipped with a named reason rather than
+// being absent from the corpus.
+const checkedCollectionAOT = "checked collection builtins are not lowered ahead of time yet"
+
 // errorMessageOf extracts the message from either error shape the evaluator can
 // return: a categorised *object.RuntimeError or a legacy bare *object.Error.
 func errorMessageOf(obj object.Object) string {
@@ -303,6 +309,90 @@ var conformanceCases = []ConformanceCase{
 			first(arr) + last(arr);
 			`,
 		Expected: int64(400),
+	},
+	{
+		Name: "Checked Array Indexing Present",
+		Source: `
+			let checked = [10, 20];
+			unwrapOr(get(checked, 1), -1);
+			`,
+		Expected: int64(20),
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name: "Checked Array Indexing Missing",
+		Source: `
+			let checked = [10];
+			unwrapOr(get(checked, 9), -1);
+			`,
+		Expected: int64(-1),
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name: "Checked Hash Lookup Missing",
+		Source: `
+			let checked = {"a": 1};
+			unwrapOr(get(checked, "b"), -1);
+			`,
+		Expected: int64(-1),
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name: "Checked Indexing Returns Some",
+		Source: `
+			let checked = [1];
+			isSome(get(checked, 0));
+			`,
+		Expected: true,
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name: "Collection Reverse",
+		Source: `
+			let reversed = reverse([1, 2, 3]);
+			reversed[0];
+			`,
+		Expected: int64(3),
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name: "Collection Sort",
+		Source: `
+			let sorted = sort([3, 1, 2]);
+			sorted[0];
+			`,
+		Expected: int64(1),
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name:     "Collection IndexOf",
+		Source:   `indexOf([10, 20], 20);`,
+		Expected: int64(1),
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name:     "Collection HasKey",
+		Source:   `hasKey({"a": 1}, "a");`,
+		Expected: true,
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name: "Collection Keys Preserve Insertion Order",
+		Source: `
+			let table = {"b": 2, "a": 1};
+			keys(table)[0];
+			`,
+		Expected: "b",
+		SkipAOT:  checkedCollectionAOT,
+	},
+	{
+		Name: "Collection Values Preserve Insertion Order",
+		Source: `
+			let table = {"b": 2, "a": 1};
+			values(table)[1];
+			`,
+		Expected: int64(1),
+		SkipAOT:  checkedCollectionAOT,
 	},
 	{
 		Name: "Higher-Order Function Passing",

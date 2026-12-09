@@ -264,6 +264,9 @@ func predicted(reason string) bool {
 	if strings.Contains(reason, "AOT has no lowering for block-scoped shadowing yet") {
 		return true
 	}
+	if strings.Contains(reason, checkedCollectionAOT) {
+		return true
+	}
 	if strings.Contains(reason, "no linker") || strings.Contains(reason, "no C compiler") {
 		return true
 	}
