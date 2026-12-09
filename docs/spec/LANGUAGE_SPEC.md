@@ -611,16 +611,20 @@ request only core, stdout/stderr, clock, random, crypto and async. Process,
 filesystem, network, database, device, camera, location, clipboard, environment
 and UI capabilities are refused: there is no OS sandbox around the evaluator,
 so granting them would be a claim the verifier cannot enforce. Test execution is
-bounded by three independent limits: a 30-second cancellation deadline, a
-50-million step/instruction budget, and a 256 MiB accounted-allocation budget.
-The step and memory counters are shared by the evaluator and the VM, so a
-proposal cannot spend the whole allowance on one engine and start over on the
-other. The memory figure is an accounted allocation bound (literals, builtin
-results and concatenation), not a live measurement of Go's heap. `exec` owns a
-60-second child-process deadline and kills the child on expiry; other blocking
-host calls are refused with their capability, so the verifier never reaches
-them. Do not run untrusted proposals in a privileged process on the strength of
-this pipeline: there is still no OS sandbox and no live-heap measurement.
+bounded by four independent limits: a 30-second cancellation deadline, a
+50-million step/instruction budget, a 256 MiB accounted-allocation budget, and a
+512 MiB sampled live-heap ceiling. The step and memory counters are shared by
+the evaluator and the VM, so a proposal cannot spend the whole allowance on one
+engine and start over on the other. The accounted figure covers literals,
+builtin results and concatenation; the live-heap ceiling samples
+`runtime.MemStats` as a backstop for allocations the accounting cannot see. A
+sample can miss a burst that ends between polls, so it is a ceiling, not an
+allocator guarantee. `exec` owns a 60-second child-process deadline and kills
+the child on expiry; other blocking host calls are refused with their
+capability, so the verifier never reaches them. A panic raised while executing a
+suite is recovered and reported as a stage-4 failure rather than taking the
+verifier process with it. Do not run untrusted proposals in a privileged process
+on the strength of this pipeline: there is still no OS sandbox.
 
 ---
 

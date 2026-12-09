@@ -173,6 +173,36 @@ func TestVerifiedNoveltyTimesOutRunawaySuite(t *testing.T) {
 	}
 }
 
+func TestVerifiedNoveltyEnforcesLiveHeapBudget(t *testing.T) {
+	previous := verificationLiveHeapLimit
+	verificationLiveHeapLimit = 32 << 10
+	defer func() { verificationLiveHeapLimit = previous }()
+
+	// A large literal allocates a real element slice at evaluation time. A
+	// string literal would not: the AST already owns the Go string and the
+	// value object shares it, so the heap delta would stay under the limit.
+	var elements strings.Builder
+	for i := 0; i < 20000; i++ {
+		if i > 0 {
+			elements.WriteString(", ")
+		}
+		elements.WriteString("0")
+	}
+	tests := "let big = [" + elements.String() + "]; assert(len(big) > 10000);"
+
+	report := verifiedFinalState(t, &NoveltyProposal{
+		Name:       "heap-growth",
+		SourceCode: `let seed = 1;`,
+		Tests:      tests,
+	})
+	if report.FinalState == StateVerified {
+		t.Fatal("a suite that grew the live heap past the budget was certified")
+	}
+	if !strings.Contains(stageMessage(report, 4), "live-heap budget") {
+		t.Fatalf("expected a live-heap refusal, got %q", stageMessage(report, 4))
+	}
+}
+
 func TestVerifiedNoveltyRefusesUnsandboxedCapabilities(t *testing.T) {
 	for _, capName := range []string{"Process", "Filesystem", "Network", "Device"} {
 		t.Run(capName, func(t *testing.T) {

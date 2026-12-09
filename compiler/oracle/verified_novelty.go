@@ -2,6 +2,7 @@ package oracle
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -32,7 +33,51 @@ var verificationTimeout = 30 * time.Second
 var (
 	verificationStepLimit   uint64 = 50_000_000
 	verificationMemoryLimit uint64 = 256 << 20
+
+	// verificationLiveHeapLimit samples the process heap as a backstop to the
+	// accounted allocation budget. It answers the case the accounting cannot
+	// see: a value that is genuinely live but was never charged, such as an
+	// allocation inside a host builtin. Zero disables the sample.
+	verificationLiveHeapLimit uint64 = 512 << 20
+	verificationHeapPoll             = 20 * time.Millisecond
 )
+
+// watchLiveHeap cancels the run if process heap growth crosses the limit. It is
+// a sampler, not an allocator: a short burst can finish between ticks, which is
+// why the evaluator and VM paths also take a final reading after they return.
+func watchLiveHeap(baseline, limit uint64, poll time.Duration, scope *concurrency.Task,
+	exceeded *atomic.Bool) func() {
+	if limit == 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(poll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if heapGrowthExceeded(baseline, limit) {
+					exceeded.Store(true)
+					scope.Cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+func heapGrowthExceeded(baseline, limit uint64) bool {
+	if limit == 0 {
+		return false
+	}
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc > baseline && stats.HeapAlloc-baseline > limit
+}
 
 type NoveltyProposal struct {
 	Name         string   `json:"name"`
@@ -227,7 +272,17 @@ func (e *VerifiedNoveltyEngine) Verify(prop *NoveltyProposal) *NoveltyReport {
 // It deliberately refuses to certify a suite that has nothing to run. The
 // previous implementation only parsed the tests; an empty suite and a suite
 // whose assertions were never evaluated both reached Verified.
-func runTestSuite(prop *NoveltyProposal) (bool, string) {
+func runTestSuite(prop *NoveltyProposal) (passed bool, message string) {
+	// A proposal is untrusted input. The evaluator is not a sandbox and a
+	// malformed dynamic value can panic it; a verifier that dies with the
+	// process has turned a rejected proposal into a denial of service.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			passed = false
+			message = fmt.Sprintf("Test suite panicked: %v", recovered)
+		}
+	}()
+
 	if strings.TrimSpace(prop.Tests) == "" {
 		return false, "No executable test suite: a proposal without tests cannot be Verified"
 	}
@@ -275,6 +330,13 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 	})
 	defer timer.Stop()
 
+	liveHeapLimit := verificationLiveHeapLimit
+	var baseline runtime.MemStats
+	runtime.ReadMemStats(&baseline)
+	var heapExceeded atomic.Bool
+	stopHeapWatch := watchLiveHeap(baseline.HeapAlloc, liveHeapLimit, verificationHeapPoll, scope, &heapExceeded)
+	defer stopHeapWatch()
+
 	// Count assertions that actually ran. Counting `assert(` tokens only
 	// answers whether one was written; an uncalled helper function contains
 	// the token but never evaluates it, and that must not certify anything.
@@ -299,6 +361,10 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 		return false, fmt.Sprintf("Test suite failed: %s", result.Inspect())
 	}
 
+	if heapExceeded.Load() || heapGrowthExceeded(baseline.HeapAlloc, liveHeapLimit) {
+		return false, fmt.Sprintf("Test suite exceeded the %d-byte live-heap budget", liveHeapLimit)
+	}
+
 	if atomic.LoadInt64(&executed) == 0 {
 		return false, "Test suite contains assert(...) calls but none executed"
 	}
@@ -318,6 +384,10 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 			return false, fmt.Sprintf("Test suite exceeded the %s verification timeout on the canonical VM", verificationTimeout)
 		}
 		return false, fmt.Sprintf("canonical VM disagrees with the evaluator on the test suite: %v", err)
+	}
+
+	if heapExceeded.Load() || heapGrowthExceeded(baseline.HeapAlloc, liveHeapLimit) {
+		return false, fmt.Sprintf("Test suite exceeded the %d-byte live-heap budget", liveHeapLimit)
 	}
 
 	return true, fmt.Sprintf("Executed %d assertion(s) successfully on the evaluator and the canonical MIR/VM path", executed)
