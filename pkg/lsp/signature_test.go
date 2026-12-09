@@ -1,6 +1,9 @@
 package lsp
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const signatureDoc = `fn add(a: Int, b: Int) -> Int {
 	return a + b;
@@ -27,6 +30,25 @@ func TestSignatureHelpFindsParameters(t *testing.T) {
 	}
 	if help.ActiveParameter != 1 {
 		t.Fatalf("activeParameter = %d, want 1", help.ActiveParameter)
+	}
+}
+
+func TestSignatureHelpKnowsBuiltins(t *testing.T) {
+	const doc = `let result = get(values, "key");`
+	help := ComputeSignatureHelp(doc, Position{Line: 0, Character: 27})
+	if help == nil {
+		t.Fatal("no signature help for the get builtin")
+	}
+	label := help.Signatures[0].Label
+	if !strings.Contains(label, "get(") || !strings.Contains(label, "Int | K") {
+		t.Fatalf("builtin label = %q", label)
+	}
+	if help.ActiveParameter != 1 {
+		t.Fatalf("activeParameter = %d, want 1", help.ActiveParameter)
+	}
+
+	if ComputeSignatureHelp(`get(values);`, Position{Line: 0, Character: 9}) == nil {
+		t.Fatal("a builtin with no declaration in the document was not found")
 	}
 }
 

@@ -32,6 +32,9 @@ func ComputeSignatureHelp(content string, pos Position) *SignatureHelp {
 	}
 	params, found := declaredParams(lines, callee)
 	if !found {
+		params, found = builtinParams(callee)
+	}
+	if !found {
 		return nil
 	}
 
@@ -107,6 +110,62 @@ func declaredParams(lines []string, callee string) ([]string, bool) {
 		return params, true
 	}
 	return nil, false
+}
+
+// builtinSignatures is the builtin surface signature help can answer for even
+// when no declaration exists in the document. It mirrors the contracts in
+// docs/spec/TYPE_SYSTEM.md; a builtin absent here simply gets no help rather
+// than a guessed shape.
+var builtinSignatures = map[string][]string{
+	"print":     {"...values: Any"},
+	"println":   {"...values: Any"},
+	"puts":      {"...values: Any"},
+	"len":       {"container: Array<T> | Hash<K, V> | String"},
+	"first":     {"items: Array<T>"},
+	"last":      {"items: Array<T>"},
+	"rest":      {"items: Array<T>"},
+	"push":      {"items: Array<T>", "item: T"},
+	"append":    {"items: Array<T>", "item: T"},
+	"reverse":   {"items: Array<T>"},
+	"sort":      {"items: Array<T>"},
+	"indexOf":   {"items: Array<T>", "value: T"},
+	"keys":      {"table: Hash<K, V>"},
+	"values":    {"table: Hash<K, V>"},
+	"hasKey":    {"table: Hash<K, V>", "key: K"},
+	"get":       {"container: Array<T> | Hash<K, V>", "index: Int | K"},
+	"str":       {"value: Any"},
+	"int":       {"value: Any"},
+	"type":      {"value: Any"},
+	"assert":    {"condition: Bool", "message: String"},
+	"readFile":  {"path: String"},
+	"writeFile": {"path: String", "content: String"},
+	"listDir":   {"path: String"},
+	"split":     {"text: String", "separator: String"},
+	"join":      {"items: Array<String>", "separator: String"},
+	"contains":  {"text: String", "needle: String"},
+	"hasPrefix": {"text: String", "prefix: String"},
+	"hasSuffix": {"text: String", "suffix: String"},
+	"replace":   {"text: String", "old: String", "replacement: String"},
+	"substr":    {"text: String", "start: Int", "length: Int"},
+	"lower":     {"text: String"},
+	"upper":     {"text: String"},
+	"trim":      {"text: String"},
+	"exec":      {"command: String", "...arguments: String"},
+	"Ok":        {"value: T"},
+	"Err":       {"error: E"},
+	"Some":      {"value: T"},
+	"None":      {},
+	"unwrap":    {"value: ?T | Result<T, E>"},
+	"unwrapOr":  {"value: ?T | Result<T, E>", "fallback: T"},
+	"isOk":      {"value: Result<T, E>"},
+	"isErr":     {"value: Result<T, E>"},
+	"isSome":    {"value: ?T"},
+	"isNone":    {"value: ?T"},
+}
+
+func builtinParams(callee string) ([]string, bool) {
+	params, ok := builtinSignatures[callee]
+	return params, ok
 }
 
 // activeParameter counts top-level commas in the argument text before the
