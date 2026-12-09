@@ -26,9 +26,10 @@ func builtinReverse(args ...object.Object) object.Object {
 	if !ok {
 		return newError("argument to `reverse` must be an array, got %s", args[0].Type())
 	}
-	out := make([]object.Object, len(items.Elements))
-	for i, item := range items.Elements {
-		out[len(items.Elements)-1-i] = item
+	elements := items.Snapshot()
+	out := make([]object.Object, len(elements))
+	for i, item := range elements {
+		out[len(elements)-1-i] = item
 	}
 	return &object.Array{Elements: out}
 }
@@ -43,9 +44,12 @@ func builtinSort(args ...object.Object) object.Object {
 	if !ok {
 		return newError("argument to `sort` must be an array, got %s", args[0].Type())
 	}
-	out := make([]object.Object, len(items.Elements))
-	copy(out, items.Elements)
-	if len(out) < 2 {
+	out := items.Snapshot()
+
+	// Validate before the short-circuit for 0/1 elements: `sort([true])` must
+	// be refused for the same reason `sort([true, false])` is. An empty array
+	// has no element type to reject, so it stays valid.
+	if len(out) == 0 {
 		return &object.Array{Elements: out}
 	}
 
@@ -577,12 +581,41 @@ var Builtins = map[string]*object.Builtin{
 			if !ok {
 				return newError("first argument to `indexOf` must be an array, got %s", args[0].Type())
 			}
-			for i, item := range items.Elements {
+			for i, item := range items.Snapshot() {
 				if collectionObjectsEqual(item, args[1]) {
 					return &object.Integer{Value: int64(i)}
 				}
 			}
 			return &object.Integer{Value: -1}
+		},
+	},
+	"get": {
+		// Checked indexing: `xs[i]` answers the declared element type but the
+		// run time returns Null when the index is out of range or the key is
+		// absent. `get` makes that case visible as an Optional instead of
+		// pretending the element exists.
+		Fn: func(args ...object.Object) object.Object {
+			if len(args) != 2 {
+				return newError("wrong number of arguments. got=%d, want=2", len(args))
+			}
+			switch container := args[0].(type) {
+			case *object.Array:
+				index, ok := args[1].(*object.Integer)
+				if !ok {
+					return newError("array index must be an integer, got %s", args[1].Type())
+				}
+				if value, found := container.Get(index.Value); found {
+					return &object.Optional{HasValue: true, Value: value}
+				}
+				return &object.Optional{HasValue: false}
+			case *object.Hash:
+				if pair, found := container.Get(args[1]); found {
+					return &object.Optional{HasValue: true, Value: pair.Value}
+				}
+				return &object.Optional{HasValue: false}
+			default:
+				return newError("first argument to `get` must be an array or hash, got %s", args[0].Type())
+			}
 		},
 	},
 	"clear": {

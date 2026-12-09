@@ -50,6 +50,18 @@ func elementOfArray(t types.Type) types.Type {
 	return nil
 }
 
+// hashParameters returns a Hash type's key and value types.
+func hashParameters(t types.Type) (key, value types.Type, ok bool) {
+	if t == nil {
+		return nil, nil, false
+	}
+	if g, isGeneric := t.(*types.GenericType); isGeneric &&
+		types.CanonicalGenericBase(g.Base) == "Hash" && len(g.Parameters) == 2 {
+		return g.Parameters[0], g.Parameters[1], true
+	}
+	return nil, nil, false
+}
+
 // narrowingMessage explains why a narrowing call cannot narrow, naming the type
 // so the reader does not have to go and look up what `Any` meant in context.
 func narrowingMessage(name string, argument types.Type) string {
@@ -117,6 +129,37 @@ func (c *Checker) narrowingResult(name string, argTypes []types.Type, registered
 			return elem
 		}
 		return registered
+
+	case "reverse", "sort":
+		// Both consume and produce an array of the same element type.
+		if len(argTypes) > 0 && elementOfArray(argTypes[0]) != nil {
+			return argTypes[0]
+		}
+		return registered
+
+	case "keys", "values":
+		if len(argTypes) == 0 {
+			return registered
+		}
+		if key, value, ok := hashParameters(argTypes[0]); ok {
+			element := value
+			if name == "keys" {
+				element = key
+			}
+			return &types.GenericType{Base: "Array", Parameters: []types.Type{element}}
+		}
+		return registered
+
+	case "get":
+		// A checked read carries the container's element type on the present
+		// side, so `unwrap(get(xs, i))` keeps its static type instead of
+		// degrading to Any. The absent side is what makes the bound visible.
+		if len(argTypes) > 0 {
+			if elem := indexedValueType(argTypes[0]); elem != nil && !elem.Equals(types.Any) {
+				return &types.OptionalType{Base: elem}
+			}
+		}
+		return &types.OptionalType{Base: types.Any}
 
 	case "rest", "push":
 		// Both produce an array of the same shape they consumed: `rest`
@@ -222,7 +265,8 @@ func (c *Checker) applyNarrowing(e *ast.CallExpression, fnSig *types.FunctionTyp
 	}
 
 	switch ident.Value {
-	case "unwrap", "unwrapOr", "Ok", "Err", "Some", "None", "first", "last", "rest", "push":
+	case "unwrap", "unwrapOr", "Ok", "Err", "Some", "None", "first", "last", "rest", "push",
+		"reverse", "sort", "keys", "values", "hasKey", "indexOf", "get":
 	default:
 		return fnSig
 	}
@@ -248,13 +292,36 @@ func (c *Checker) applyNarrowing(e *ast.CallExpression, fnSig *types.FunctionTyp
 	// An unknown (`Any`) receiver stays silent: it may hold an array at run
 	// time, and the dynamic check decides then.
 	switch ident.Value {
-	case "first", "last", "rest", "push":
+	case "first", "last", "rest", "push", "reverse", "sort", "indexOf":
 		if len(argTypes) == 0 || argTypes[0] == nil {
 			return fnSig
 		}
 		if elementOfArray(argTypes[0]) == nil && !isUnknown(argTypes[0]) {
 			c.report(CodeNotNarrowable,
 				ident.Value+" expects an Array, got "+argTypes[0].String(),
+				e.Token.Line, e.Token.Column)
+			return fnSig
+		}
+
+	case "keys", "values", "hasKey":
+		if len(argTypes) == 0 || argTypes[0] == nil {
+			return fnSig
+		}
+		if _, _, ok := hashParameters(argTypes[0]); !ok && !isUnknown(argTypes[0]) {
+			c.report(CodeNotNarrowable,
+				ident.Value+" expects a Hash, got "+argTypes[0].String(),
+				e.Token.Line, e.Token.Column)
+			return fnSig
+		}
+
+	case "get":
+		if len(argTypes) == 0 || argTypes[0] == nil || isUnknown(argTypes[0]) {
+			return fnSig
+		}
+		_, _, isHash := hashParameters(argTypes[0])
+		if elementOfArray(argTypes[0]) == nil && !isHash {
+			c.report(CodeNotNarrowable,
+				"get expects an Array or Hash, got "+argTypes[0].String(),
 				e.Token.Line, e.Token.Column)
 			return fnSig
 		}

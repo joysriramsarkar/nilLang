@@ -1,6 +1,7 @@
 package evaluator
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/joysriramsarkar/nilLang/compiler/object"
@@ -35,4 +36,66 @@ func TestCollectionBuiltins(t *testing.T) {
 	if got, ok := testEval(`indexOf([10, 20], 99);`).(*object.Integer); !ok || got.Value != -1 {
 		t.Fatalf("indexOf missing returned %#v", got)
 	}
+}
+
+func TestSortRejectsUnsupportedSingleElement(t *testing.T) {
+	got := testEval(`sort([true]);`)
+	if got.Type() != object.ERROR_OBJ {
+		t.Fatalf("sort([true]) returned %#v, want an error", got)
+	}
+
+	empty, ok := testEval(`sort([]);`).(*object.Array)
+	if !ok || len(empty.Elements) != 0 {
+		t.Fatalf("sort([]) returned %#v", empty)
+	}
+}
+
+func TestCheckedIndexing(t *testing.T) {
+	present, ok := testEval(`get([10, 20], 1);`).(*object.Optional)
+	if !ok || !present.HasValue || present.Value.(*object.Integer).Value != 20 {
+		t.Fatalf("get present returned %#v", present)
+	}
+
+	missing, ok := testEval(`get([10, 20], 9);`).(*object.Optional)
+	if !ok || missing.HasValue {
+		t.Fatalf("get out-of-range returned %#v", missing)
+	}
+
+	hashHit, ok := testEval(`get({"a": 1}, "a");`).(*object.Optional)
+	if !ok || !hashHit.HasValue || hashHit.Value.(*object.Integer).Value != 1 {
+		t.Fatalf("get hash hit returned %#v", hashHit)
+	}
+	hashMiss, ok := testEval(`get({"a": 1}, "b");`).(*object.Optional)
+	if !ok || hashMiss.HasValue {
+		t.Fatalf("get hash miss returned %#v", hashMiss)
+	}
+
+	if got := testEval(`get(1, 0);`); got.Type() != object.ERROR_OBJ {
+		t.Fatalf("get on an integer returned %#v, want an error", got)
+	}
+}
+
+// TestCollectionHelpersRaceWithWriters runs the helpers while another goroutine
+// appends. The helpers used to read Elements directly; under -race this test
+// reports the unsynchronised access instead of the helpers' own locking.
+func TestCollectionHelpersRaceWithWriters(t *testing.T) {
+	items := &object.Array{Elements: []object.Object{&object.Integer{Value: 1}}}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			builtinReverse(items)
+			builtinSort(items)
+			items.Snapshot()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			items.Append(&object.Integer{Value: int64(i)})
+		}
+	}()
+	wg.Wait()
 }
