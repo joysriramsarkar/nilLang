@@ -868,9 +868,9 @@ func buildWASM(cfg *config.ProjectConfig, projectDir string) {
 	htmlContent := wasm.GenerateBrowserHarness(cfg.Name, "app.wasm")
 	_ = os.WriteFile(htmlFile, []byte(htmlContent), 0644)
 
-	// WASM stays labelled experimental per ADR-0004: aggregates have no
-	// linear-memory ABI yet and host builtins beyond puts are unimplemented;
-	// both now fail compilation above instead of emitting a stub zero.
+	// WASM stays labelled experimental per ADR-0004: it is complete on the
+	// shared corpus, but its dynamic heap is the host's arena rather than a
+	// collected linear-memory heap. See docs/spec/WASM.md for the trade-off.
 	fmt.Println("✅ WebAssembly বিল্ড সফল হয়েছে (experimental — ADR-0004):")
 	fmt.Printf("  • WASM বাইনারি: %s (%d bytes)\n", wasmFile, len(mod.Binary))
 	fmt.Printf("  • WAT টেক্সট:   %s\n", watFile)

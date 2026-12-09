@@ -100,7 +100,7 @@
       "description": "WebAssembly backend.",
       "status": "experimental",
       "features": {
-        "language_core":         { "status": "partial",      "limitations": "Control flow (loops, branches), locals, calls, string data and module expansion are implemented. Dynamic value/builtin runtime (arrays, maps, strings-by-length and the collection helpers) is still the experimental gap; an unimplemented builtin fails compilation rather than returning a stub." },
+        "language_core":         { "status": "partial",      "evidence": "tests/conformance/wasm_test.go", "limitations": "All 259 non-error corpus programs execute under the bundled host runtime and match the shared expectations, including loops, break/continue, match, enums, structs, closures with shared cells, collections, Optional/Result and reactive signals/arrays/stores. An unimplemented builtin or MIR instruction fails compilation rather than returning a stub. task/await, components and FFI crossings are outside the current lowering; the dynamic heap is a host arena, not a collected linear-memory heap." },
         "incremental_dom":       { "status": "partial",      "limitations": "Partial." }
       }
     },

@@ -639,10 +639,25 @@ it.
 
 ## 8. WebAssembly (Experimental Target)
 
-NilLang compiles directly from MIR to standard WebAssembly (WASM) modules (`.wasm`) and WebAssembly Text (`.wat`):
-- Generates standard WASM sections: Types, Functions, Exports, Memory, and Code.
-- Provides a unified Browser Runtime (`nil_runtime.js`) for DOM bindings, canvas drawing, timer scheduling, and console I/O.
-- Powers the `alap/web` profile, transforming declarative Alap components into high-performance web applications.
+NilLang compiles directly from MIR to standard WebAssembly (WASM) modules
+(`.wasm`) and WebAssembly Text (`.wat`):
+- Generates standard WASM sections: Types, Imports, Functions, Globals, Memory,
+  Exports, Code and Data.
+- Carries every Nilang value as the same tagged word the C runtime calls
+  `NilValue`, and lowers all control flow — including `break`, `continue` and
+  nested loops — as a dispatch loop over MIR basic blocks.
+- Provides a unified host runtime (`nil_runtime.js`) for the tagged value
+  operations, builtins, closures, collections, Optionals/Results, reactivity,
+  DOM bindings, canvas drawing, timer scheduling, and console I/O.
+- Executes all **259 non-error programs** in the shared conformance corpus
+  under Node; the value returned by `main` matches the interpreter and VM.
+- Powers the `alap/web` profile, transforming declarative Alap components into
+  high-performance web applications.
+
+The import list, tag layout, exports and known limits are specified in
+[`WASM.md`](WASM.md). The backend remains experimental because its dynamic heap
+is a host arena rather than a collected linear-memory heap, and because
+`task`/`await`, components and FFI crossings are outside its current scope.
 
 
 ## 9. FFI: Calling C

@@ -35,9 +35,12 @@ const (
 	opLocalGet          = 0x20
 	opLocalSet          = 0x21
 	opLocalTee          = 0x22
+	opGlobalGet         = 0x23
+	opGlobalSet         = 0x24
 	opI32Const          = 0x41
 	opI64Const          = 0x42
 	opF64Const          = 0x44
+	opI32Eq             = 0x46
 	opI64Eqz            = 0x50
 	opI64Eq             = 0x51
 	opI64Ne             = 0x52
@@ -75,26 +78,24 @@ const (
 	btEmpty = 0x40
 )
 
-// WasmModule represents a compiled WebAssembly module
+// WasmModule represents a compiled WebAssembly module.
 type WasmModule struct {
 	WAT    string
 	Binary []byte
 }
 
-// Compiler translates MIR programs to WebAssembly
+// Compiler translates MIR programs to WebAssembly.
 type Compiler struct{}
 
 func NewCompiler() *Compiler {
 	return &Compiler{}
 }
 
-// WasmValType maps a Nilang-level type name to its WebAssembly value type
-// (L7.4). Dynamic values in emitted code are uniformly i64 — integers ride
-// directly, floats ride bit-cast (see the reinterpret sandwich in theBinaryOp
-// emitters), and strings ride as linear-memory offsets — so function
-// signatures stay (i64*) -> i64. This mapping is what host signatures (the
-// puts import takes an i32), memory addresses (i32) and any future static
-// specialization use instead of guessing a byte.
+// WasmValType maps a Nilang-level type name to its WebAssembly value type.
+//
+// Dynamic values are uniformly i64 tagged words (see layout.go), so this is
+// what host signatures and any future static specialization use instead of
+// guessing a byte.
 func WasmValType(name string) byte {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "i32", "int32", "bool", "boolean", "string", "byte":
@@ -144,9 +145,16 @@ func (t *strTable) intern(s string) uint32 {
 }
 
 // collectStrings walks every function so data offsets are final before any
-// code is emitted.
+// code is emitted. Builtin names are interned here too: the generic
+// `nil_builtin` import carries its name as a (pointer, length) pair.
 func collectStrings(prog *mir.Program) *strTable {
 	table := newStrTable()
+	user := map[string]bool{}
+	for name, fn := range prog.Functions {
+		if fn != nil && !fn.Foreign {
+			user[name] = true
+		}
+	}
 	visit := func(fn *mir.Function) {
 		if fn == nil {
 			return
@@ -160,9 +168,19 @@ func collectStrings(prog *mir.Program) *strTable {
 						}
 					}
 				}
+				if call, ok := inst.(mir.CallInst); ok && !user[call.Callee] {
+					table.intern(call.Callee)
+				}
 			}
 			if ret, ok := bb.Terminator.(mir.ReturnTerminator); ok && ret.Value != nil {
 				if c, ok := ret.Value.(mir.ConstOperand); ok {
+					if s, ok := c.Value.(string); ok {
+						table.intern(s)
+					}
+				}
+			}
+			if br, ok := bb.Terminator.(mir.BranchTerminator); ok {
+				if c, ok := br.Cond.(mir.ConstOperand); ok {
 					if s, ok := c.Value.(string); ok {
 						table.intern(s)
 					}
@@ -199,14 +217,30 @@ func instructionOperands(inst mir.Instruction) []mir.Operand {
 		return i.Elems
 	case mir.SetIndexInst:
 		return []mir.Operand{i.Container, i.Key, i.Value}
+	case mir.LoadFreeInst:
+		return nil
+	case mir.StoreFreeInst:
+		return []mir.Operand{i.Src}
+	case mir.BoxLocalInst:
+		return nil
+	case mir.LoadFreeCellInst:
+		return nil
+	case mir.ClosureInst:
+		return i.Free
+	case mir.TaskInst:
+		return []mir.Operand{i.Closure}
+	case mir.AwaitInst:
+		return []mir.Operand{i.Future}
+	case mir.CallValueInst:
+		return append([]mir.Operand{i.Callee}, i.Args...)
 	default:
 		return nil
 	}
 }
 
-// sortedFunctionNames lists user functions deterministically. The program
-// map iterates randomly, and a function index that moved between builds
-// would make every call edge point somewhere else.
+// sortedFunctionNames lists user functions deterministically. The program map
+// iterates randomly, and a function index that moved between builds would make
+// every call edge point somewhere else.
 func sortedFunctionNames(prog *mir.Program) []string {
 	var names []string
 	for name, fn := range prog.Functions {
@@ -219,26 +253,33 @@ func sortedFunctionNames(prog *mir.Program) []string {
 	return names
 }
 
-// locals assigns every parameter, variable and temporary a dense local index
-// (L7.2). Parameters come first in declaration order, then every other name
-// in first-appearance order over the block layout, so both emitters agree
-// without sharing state.
+// locals assigns every parameter, variable and temporary a dense local index.
+// Parameters come first in declaration order, then every other name in
+// first-appearance order over the block layout, so both emitters agree without
+// sharing mutable state.
 type locals struct {
 	index   map[string]int
-	kinds   map[string]bool // true when the slot holds float bits
 	params  int
 	isParam map[string]bool
+	boxed   map[string]bool // slot name -> the slot holds a cell
+	closure bool
+	wat     map[string]string
+	usedWat map[string]string
 }
 
-func newLocals() *locals {
-	return &locals{index: map[string]int{}, kinds: map[string]bool{}, isParam: map[string]bool{}}
+func newLocals(closure bool) *locals {
+	return &locals{
+		index:   map[string]int{},
+		isParam: map[string]bool{},
+		boxed:   map[string]bool{},
+		closure: closure,
+		wat:     map[string]string{},
+		usedWat: map[string]string{},
+	}
 }
 
 // varSlot resolves a source variable to its slot name. A parameter and the
-// variable of the same name are one slot: MIR reads parameters through
-// LoadVar, so without the alias the body would read zero. Assigning the
-// variable writes the parameter slot, which is the language's semantics for
-// parameter assignment.
+// variable of the same name are one slot.
 func (l *locals) varSlot(name string) string {
 	if l.isParam[name] {
 		return "p_" + name
@@ -246,8 +287,7 @@ func (l *locals) varSlot(name string) string {
 	return "v_" + name
 }
 
-// slotOf canonicalises an operand to its slot name, aliasing a variable
-// that shares a parameter's name onto the parameter slot.
+// slotOf canonicalises an operand to its slot name.
 func (l *locals) slotOf(op mir.Operand) (string, bool) {
 	switch o := op.(type) {
 	case mir.VarOperand:
@@ -261,6 +301,10 @@ func (l *locals) slotOf(op mir.Operand) (string, bool) {
 
 // allocate walks one function and numbers its slots.
 func (l *locals) allocate(fn *mir.Function) {
+	if l.closure {
+		l.index["p___closure"] = len(l.index)
+		l.isParam["__closure"] = true
+	}
 	for _, p := range fn.Params {
 		name := "p_" + p
 		if _, ok := l.index[name]; !ok {
@@ -268,7 +312,8 @@ func (l *locals) allocate(fn *mir.Function) {
 		}
 		l.isParam[p] = true
 	}
-	l.params = len(fn.Params)
+	l.params = len(l.index)
+
 	declare := func(op mir.Operand) {
 		if name, ok := l.slotOf(op); ok {
 			if _, exists := l.index[name]; !exists {
@@ -307,6 +352,12 @@ func (l *locals) allocate(fn *mir.Function) {
 				for _, a := range i.Args {
 					declare(a)
 				}
+			case mir.CallValueInst:
+				declare(i.Dest)
+				declare(i.Callee)
+				for _, a := range i.Args {
+					declare(a)
+				}
 			case mir.AggregateInst:
 				declare(i.Dest)
 				for _, e := range i.Elems {
@@ -319,6 +370,26 @@ func (l *locals) allocate(fn *mir.Function) {
 				declare(i.Container)
 				declare(i.Key)
 				declare(i.Value)
+			case mir.LoadFreeInst:
+				declare(i.Dest)
+			case mir.StoreFreeInst:
+				declare(i.Src)
+			case mir.BoxLocalInst:
+				declare(i.Dest)
+				l.declareVar(i.Name)
+			case mir.LoadFreeCellInst:
+				declare(i.Dest)
+			case mir.ClosureInst:
+				declare(i.Dest)
+				for _, f := range i.Free {
+					declare(f)
+				}
+			case mir.TaskInst:
+				declare(i.Dest)
+				declare(i.Closure)
+			case mir.AwaitInst:
+				declare(i.Dest)
+				declare(i.Future)
 			}
 		}
 		if ret, ok := bb.Terminator.(mir.ReturnTerminator); ok && ret.Value != nil {
@@ -338,25 +409,23 @@ func (l *locals) declareVar(name string) {
 	}
 }
 
-// isFloatOperand reports whether an operand carries float bits: a float
-// literal, or a slot previously written by a float-producing instruction.
-func (l *locals) isFloatOperand(op mir.Operand) bool {
-	switch o := op.(type) {
-	case mir.ConstOperand:
-		_, ok := o.Value.(float64)
-		return ok
-	default:
-		if name, ok := l.slotOf(op); ok {
-			return l.kinds[name]
-		}
-		return false
+// pc returns the dispatch program-counter local, allocating it once.
+func (l *locals) pc() string {
+	if _, ok := l.index["__pc"]; !ok {
+		l.index["__pc"] = len(l.index)
 	}
+	return "__pc"
 }
 
-// setKind records the float-ness of a destination slot.
-func (l *locals) setKind(dest mir.Operand, isFloat bool) {
-	if name, ok := l.slotOf(dest); ok {
-		l.kinds[name] = isFloat
+// scratch allocates a hidden local for an argument or capture array. Emission
+// calls this in the same order in both emitters, so the two layouts agree.
+func (l *locals) scratch(prefix string) string {
+	for i := 0; ; i++ {
+		name := fmt.Sprintf("__%s_%d", prefix, i)
+		if _, exists := l.index[name]; !exists {
+			l.index[name] = len(l.index)
+			return name
+		}
 	}
 }
 
@@ -365,164 +434,697 @@ func (l *locals) count() int {
 	return len(l.index) - l.params
 }
 
-// watName renders a slot name for WAT text.
+// watLocal renders a slot name as a WAT identifier, replacing characters WAT
+// does not allow and suffixing on collision.
+func (l *locals) watLocal(slot string) string {
+	if name, ok := l.wat[slot]; ok {
+		return name
+	}
+	name := uniqueSymbol(sanitize(slot), l.usedWat)
+	l.wat[slot] = name
+	return name
+}
+
+// watName renders an operand's slot for WAT text.
 func (l *locals) watName(op mir.Operand) string {
 	if name, ok := l.slotOf(op); ok {
-		return "$" + name
+		return "$" + l.watLocal(name)
 	}
 	return "$_"
 }
 
-// binIndex resolves a slot name to its binary local index.
-func (l *locals) binIndex(op mir.Operand) uint64 {
-	if name, ok := l.slotOf(op); ok {
-		if idx, exists := l.index[name]; exists {
-			return uint64(idx)
-		}
+// paramSlots returns the slot names occupied by parameters.
+func (l *locals) paramSlots(fn *mir.Function) map[string]bool {
+	out := map[string]bool{}
+	if l.closure {
+		out["p___closure"] = true
 	}
-	return 0
+	for _, p := range fn.Params {
+		out["p_"+p] = true
+	}
+	return out
 }
 
-// paramWATName renders a function parameter for WAT text.
-func paramWATName(p string) string { return "$p_" + p }
+// ─── WAT ─────────────────────────────────────────────────────────────────
 
-// ─── SHARED EMISSION HELPERS ─────────────────────────────────────────────
+// CompileToWAT compiles a MIR program to WebAssembly Text (WAT) format.
+func (c *Compiler) CompileToWAT(prog *mir.Program) (string, error) {
+	layout := newLayout(prog)
+	var b strings.Builder
+	b.WriteString("(module\n")
+	for _, imp := range wasmImports {
+		fmt.Fprintf(&b, "  (import \"env\" %q (func $__imp_%s", imp.name, imp.name)
+		for _, p := range imp.params {
+			fmt.Fprintf(&b, " (param %s)", watValTypeName(p))
+		}
+		if len(imp.results) > 0 {
+			b.WriteString(" (result")
+			for _, r := range imp.results {
+				fmt.Fprintf(&b, " %s", watValTypeName(r))
+			}
+			b.WriteString(")")
+		}
+		b.WriteString("))\n")
+	}
 
-// floatBinOp reports whether op is a float-capable binary operator lowered
-// with the reinterpret sandwich, and if so its f64 opcode pair.
-func floatBinOp(op string) (byte, bool) {
+	pages := uint32(1)
+	if need := uint32(len(layout.strings.bytes)/65536 + 1); need > pages {
+		pages = need
+	}
+	fmt.Fprintf(&b, "  (memory (export \"memory\") %d)\n", pages)
+	if len(layout.strings.bytes) > 0 {
+		fmt.Fprintf(&b, "  (data (i32.const 0) \"%s\")\n", watEscape(string(layout.strings.bytes)))
+	}
+	for _, name := range layout.globals {
+		fmt.Fprintf(&b, "  (global $%s (mut i64) (i64.const 0))\n", layout.globalWAT[name])
+	}
+	b.WriteByte('\n')
+
+	for _, name := range layout.userNames {
+		body, err := compileFuncWAT(layout.prog.Functions[name], layout, name, false)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(body)
+	}
+	if layout.prog.Main != nil {
+		body, err := compileFuncWAT(layout.prog.Main, layout, "main", true)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(body)
+	}
+
+	b.WriteString(emitInvokeWAT(layout))
+	b.WriteString(fmt.Sprintf("  (func $__nil_abi (export \"__nil_abi\") (result i32)\n    i32.const %d\n  )\n\n", wasmHostABIVersion))
+	b.WriteString(")\n")
+	return b.String(), nil
+}
+
+// compileFuncWAT renders one MIR function. The body is emitted first so hidden
+// scratch locals are known before the header is written.
+func compileFuncWAT(fn *mir.Function, layout *moduleLayout, watName string, isMain bool) (string, error) {
+	closure := !isMain && layout.isClosure[fn.Name]
+	loc := newLocals(closure)
+	loc.allocate(fn)
+	e := &watEmitter{
+		layout: layout,
+		loc:    loc,
+	}
+	if len(fn.Blocks) > 0 {
+		e.emitBody(fn)
+		if e.err != nil {
+			return "", e.err
+		}
+	}
+
+	var b strings.Builder
+	symbol := "$" + watName
+	if isMain {
+		fmt.Fprintf(&b, "  (func %s (export \"main\")", symbol)
+	} else {
+		fmt.Fprintf(&b, "  (func %s", symbol)
+	}
+	if closure {
+		fmt.Fprintf(&b, " (param $%s i64)", loc.watLocal("p___closure"))
+	}
+	for _, p := range fn.Params {
+		fmt.Fprintf(&b, " (param $%s i64)", loc.watLocal("p_"+p))
+	}
+	b.WriteString(" (result i64)\n")
+
+	paramSlots := loc.paramSlots(fn)
+	names := make([]string, 0, len(loc.index))
+	for name := range loc.index {
+		if !paramSlots[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Fprintf(&b, "    (local $%s i64)\n", loc.watLocal(name))
+	}
+	if len(fn.Blocks) > 0 {
+		b.WriteString(e.out.String())
+	}
+	b.WriteString("    i64.const 0\n")
+	b.WriteString("  )\n\n")
+	return b.String(), nil
+}
+
+// watEmitter lowers one function into WAT text.
+type watEmitter struct {
+	layout *moduleLayout
+	loc    *locals
+	out    strings.Builder
+	err    error
+}
+
+func (e *watEmitter) fail(format string, args ...interface{}) {
+	if e.err == nil {
+		e.err = fmt.Errorf(format, args...)
+	}
+}
+
+func (e *watEmitter) callHost(name string) {
+	fmt.Fprintf(&e.out, "    call $__imp_%s\n", name)
+}
+
+func (e *watEmitter) callUser(name string) {
+	fmt.Fprintf(&e.out, "    call $%s\n", e.layout.watNames[name])
+}
+
+func (e *watEmitter) i32Const(v int64) {
+	fmt.Fprintf(&e.out, "    i32.const %d\n", v)
+}
+
+func (e *watEmitter) i64Const(v int64) {
+	fmt.Fprintf(&e.out, "    i64.const %d\n", v)
+}
+
+func (e *watEmitter) localGetSlot(slot string) {
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal(slot))
+}
+
+func (e *watEmitter) localSetSlot(slot string) {
+	fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.watLocal(slot))
+}
+
+func (e *watEmitter) drop() { e.out.WriteString("    drop\n") }
+
+func (e *watEmitter) emitCond(op mir.Operand) {
+	e.emitOperand(op)
+	e.callHost("nil_truthy")
+}
+
+func (e *watEmitter) emitBody(fn *mir.Function) {
+	pc := e.loc.pc()
+	index := make(map[string]int, len(fn.Blocks))
+	for i, bb := range fn.Blocks {
+		index[bb.ID] = i
+	}
+	e.i64Const(0)
+	e.localSetSlot(pc)
+	e.out.WriteString("    (loop $dispatch\n")
+	e.out.WriteString("      (block $exit\n")
+	for i, bb := range fn.Blocks {
+		e.localGetSlot(pc)
+		e.i64Const(int64(i))
+		e.out.WriteString("      i64.eq\n")
+		e.out.WriteString("      if\n")
+		e.emitInstructions(bb)
+		e.emitTerminator(fn, i, index, pc)
+		e.out.WriteString("      end\n")
+	}
+	e.out.WriteString("        br $exit\n")
+	e.out.WriteString("      )\n")
+	e.out.WriteString("    )\n")
+}
+
+// emitTerminator writes the edge (or return) that ends one dispatch case.
+func (e *watEmitter) emitTerminator(fn *mir.Function, position int, index map[string]int, pc string) {
+	setPC := func(block string) {
+		target, ok := index[block]
+		if !ok {
+			e.fail("wasm: jump to unknown block %q", block)
+			return
+		}
+		e.i64Const(int64(target))
+		e.localSetSlot(pc)
+	}
+	switch term := fn.Blocks[position].Terminator.(type) {
+	case mir.ReturnTerminator:
+		if term.Value != nil {
+			e.emitOperand(term.Value)
+		} else {
+			e.i64Const(0)
+		}
+		e.out.WriteString("        return\n")
+	case mir.JumpTerminator:
+		setPC(term.Target)
+		e.out.WriteString("        br $dispatch\n")
+	case mir.BranchTerminator:
+		e.emitCond(term.Cond)
+		e.out.WriteString("        i32.wrap_i64\n")
+		e.out.WriteString("        if\n")
+		setPC(term.TrueTarget)
+		e.out.WriteString("        else\n")
+		setPC(term.FalseTarget)
+		e.out.WriteString("        end\n")
+		e.out.WriteString("        br $dispatch\n")
+	default:
+		if position+1 < len(fn.Blocks) {
+			e.i64Const(int64(position + 1))
+			e.localSetSlot(pc)
+			e.out.WriteString("        br $dispatch\n")
+		} else {
+			e.out.WriteString("        br $exit\n")
+		}
+	}
+}
+
+func (e *watEmitter) emitInstructions(bb *mir.BasicBlock) {
+	if bb == nil {
+		return
+	}
+	fmt.Fprintf(&e.out, "    ;; block %s\n", bb.ID)
+	for _, inst := range bb.Instructions {
+		e.emitInstruction(inst)
+	}
+}
+
+func (e *watEmitter) emitInstruction(inst mir.Instruction) {
+	switch i := inst.(type) {
+	case mir.StoreVarInst:
+		e.emitStoreVar(i)
+	case mir.LoadVarInst:
+		e.emitLoadVar(i)
+	case mir.AssignInst:
+		e.emitOperand(i.Src)
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+	case mir.BinaryOpInst:
+		e.emitBinaryOp(i)
+	case mir.UnaryOpInst:
+		e.emitUnaryOp(i)
+	case mir.SelectInst:
+		e.emitCond(i.Cond)
+		e.out.WriteString("    i32.wrap_i64\n")
+		e.out.WriteString("    if (result i64)\n")
+		e.emitOperand(i.True)
+		e.out.WriteString("    else\n")
+		e.emitOperand(i.False)
+		e.out.WriteString("    end\n")
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+	case mir.CallInst:
+		e.emitCall(i)
+	case mir.CallValueInst:
+		e.emitCallValue(i)
+	case mir.AggregateInst:
+		e.emitAggregate(i)
+	case mir.SetIndexInst:
+		e.emitSetIndex(i)
+	case mir.LoadFreeInst:
+		if !e.loc.closure {
+			e.fail("wasm: getfree in a function with no closure")
+			return
+		}
+		e.localGetSlot("p___closure")
+		e.i32Const(int64(i.Index))
+		e.callHost("nil_closure_get")
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+	case mir.StoreFreeInst:
+		if !e.loc.closure {
+			e.fail("wasm: setfree in a function with no closure")
+			return
+		}
+		e.localGetSlot("p___closure")
+		e.i32Const(int64(i.Index))
+		e.emitOperand(i.Src)
+		e.callHost("nil_closure_set")
+		e.drop()
+	case mir.LoadFreeCellInst:
+		if !e.loc.closure {
+			e.fail("wasm: getfreecell in a function with no closure")
+			return
+		}
+		e.localGetSlot("p___closure")
+		e.i32Const(int64(i.Index))
+		e.callHost("nil_closure_cell")
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+	case mir.BoxLocalInst:
+		e.emitBoxLocal(i)
+	case mir.ClosureInst:
+		e.emitClosure(i)
+	case mir.TaskInst:
+		e.fail("wasm: task is not implemented (experimental backend)")
+	case mir.AwaitInst:
+		e.fail("wasm: await is not implemented (experimental backend)")
+	default:
+		e.fail("wasm: unsupported MIR instruction %T (experimental backend)", inst)
+	}
+}
+
+// mustSlot resolves an operand known to be a temp or variable.
+func mustSlot(loc *locals, op mir.Operand) string {
+	name, ok := loc.slotOf(op)
+	if !ok {
+		return "__bad"
+	}
+	return name
+}
+
+func (e *watEmitter) emitLoadVar(i mir.LoadVarInst) {
+	if !i.Local && e.layout.globalSet[i.Name] {
+		fmt.Fprintf(&e.out, "    global.get $%s\n", e.layout.globalWAT[i.Name])
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+		return
+	}
+	slot := e.loc.varSlot(i.Name)
+	if _, ok := e.loc.index[slot]; !ok {
+		if i.Name == "None" {
+			e.callHost("nil_none")
+			e.localSetSlot(mustSlot(e.loc, i.Dest))
+			return
+		}
+		e.i64Const(0)
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+		return
+	}
+	e.localGetSlot(slot)
+	if e.loc.boxed[slot] {
+		e.callHost("nil_cell_get")
+	}
+	e.localSetSlot(mustSlot(e.loc, i.Dest))
+}
+
+func (e *watEmitter) emitStoreVar(i mir.StoreVarInst) {
+	if !i.Local && e.layout.globalSet[i.Name] {
+		e.emitOperand(i.Src)
+		fmt.Fprintf(&e.out, "    global.set $%s\n", e.layout.globalWAT[i.Name])
+		return
+	}
+	slot := e.loc.varSlot(i.Name)
+	if _, ok := e.loc.index[slot]; !ok {
+		e.loc.index[slot] = len(e.loc.index)
+	}
+	if e.loc.boxed[slot] {
+		e.localGetSlot(slot)
+		e.emitOperand(i.Src)
+		e.callHost("nil_cell_set")
+		e.drop()
+		return
+	}
+	e.emitOperand(i.Src)
+	e.localSetSlot(slot)
+}
+
+func (e *watEmitter) emitBoxLocal(i mir.BoxLocalInst) {
+	slot := e.loc.varSlot(i.Name)
+	if e.loc.boxed[slot] {
+		e.localGetSlot(slot)
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+		return
+	}
+	e.localGetSlot(slot)
+	e.callHost("nil_cell_new")
+	fmt.Fprintf(&e.out, "    local.tee $%s\n", e.loc.watLocal(mustSlot(e.loc, i.Dest)))
+	e.localSetSlot(slot)
+	e.loc.boxed[slot] = true
+}
+
+func (e *watEmitter) emitAggregate(i mir.AggregateInst) {
+	dest := mustSlot(e.loc, i.Dest)
+	if i.Hash {
+		if len(i.Elems)%2 != 0 {
+			e.fail("wasm: hash literal has an odd number of elements")
+			return
+		}
+		e.i32Const(int64(len(i.Elems) / 2))
+		e.callHost("nil_map_new")
+		e.localSetSlot(dest)
+		for j := 0; j+1 < len(i.Elems); j += 2 {
+			e.localGetSlot(dest)
+			e.emitOperand(i.Elems[j])
+			e.emitOperand(i.Elems[j+1])
+			e.callHost("nil_map_set")
+			e.drop()
+		}
+		return
+	}
+	e.i32Const(int64(len(i.Elems)))
+	e.callHost("nil_array_new")
+	e.localSetSlot(dest)
+	for _, elem := range i.Elems {
+		e.localGetSlot(dest)
+		e.emitOperand(elem)
+		e.callHost("nil_array_push")
+		e.drop()
+	}
+}
+
+func (e *watEmitter) emitSetIndex(i mir.SetIndexInst) {
+	e.emitOperand(i.Container)
+	e.emitOperand(i.Key)
+	e.emitOperand(i.Value)
+	e.callHost("nil_index_set")
+	if i.Dest != nil {
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+	} else {
+		e.drop()
+	}
+}
+
+func (e *watEmitter) emitClosure(i mir.ClosureInst) {
+	caps := e.loc.scratch("caps")
+	e.i32Const(int64(len(i.Free)))
+	e.callHost("nil_array_new")
+	e.localSetSlot(caps)
+	for _, free := range i.Free {
+		e.localGetSlot(caps)
+		e.emitOperand(free)
+		e.callHost("nil_array_push")
+		e.drop()
+	}
+	fnIdx, ok := e.layout.closureID(i.Fn)
+	if !ok {
+		e.fail("wasm: closure over undefined function %q", i.Fn)
+		return
+	}
+	e.i32Const(int64(fnIdx))
+	e.localGetSlot(caps)
+	e.callHost("nil_closure_new")
+	e.localSetSlot(mustSlot(e.loc, i.Dest))
+}
+
+func (e *watEmitter) emitArgsArray(args []mir.Operand) string {
+	scratch := e.loc.scratch("args")
+	e.i32Const(int64(len(args)))
+	e.callHost("nil_array_new")
+	e.localSetSlot(scratch)
+	for _, arg := range args {
+		e.localGetSlot(scratch)
+		e.emitOperand(arg)
+		e.callHost("nil_array_push")
+		e.drop()
+	}
+	return scratch
+}
+
+func (e *watEmitter) emitCall(i mir.CallInst) {
+	if fnIdx, ok := e.layout.funcIndex[i.Callee]; ok {
+		fn := e.layout.prog.Functions[i.Callee]
+		if e.layout.isClosure[i.Callee] {
+			if len(fn.Free) > 0 {
+				e.fail("wasm: direct call to closure %q with captured variables", i.Callee)
+				return
+			}
+			e.i64Const(0)
+		}
+		for _, arg := range i.Args {
+			e.emitOperand(arg)
+		}
+		fmt.Fprintf(&e.out, "    call $%s ;; funcidx %d\n", e.layout.watNames[i.Callee], fnIdx)
+		e.finishCallValue(i.Dest)
+		return
+	}
+	if !isKnownBuiltin(i.Callee) {
+		e.fail("wasm: unimplemented builtin %q (experimental backend)", i.Callee)
+		return
+	}
+	args := e.emitArgsArray(i.Args)
+	off := e.layout.strings.intern(i.Callee)
+	e.i32Const(int64(off))
+	e.i32Const(int64(len(i.Callee)))
+	e.localGetSlot(args)
+	e.callHost("nil_builtin")
+	e.finishCallValue(i.Dest)
+}
+
+func (e *watEmitter) emitCallValue(i mir.CallValueInst) {
+	args := e.emitArgsArray(i.Args)
+	e.emitOperand(i.Callee)
+	e.localGetSlot(args)
+	e.callHost("nil_call")
+	e.finishCallValue(i.Dest)
+}
+
+func (e *watEmitter) finishCallValue(dest mir.Operand) {
+	if dest != nil {
+		e.localSetSlot(mustSlot(e.loc, dest))
+	} else {
+		e.drop()
+	}
+}
+
+func (e *watEmitter) emitBinaryOp(i mir.BinaryOpInst) {
+	name, ok := binaryHostOp(i.Op)
+	if !ok {
+		e.fail("wasm: unsupported binary operator %q", i.Op)
+		return
+	}
+	e.emitOperand(i.Left)
+	e.emitOperand(i.Right)
+	e.callHost(name)
+	e.localSetSlot(mustSlot(e.loc, i.Dest))
+}
+
+func (e *watEmitter) emitUnaryOp(i mir.UnaryOpInst) {
+	name := "nil_not"
+	if i.Op == "-" {
+		name = "nil_neg"
+	} else if i.Op != "!" {
+		e.fail("wasm: unsupported unary operator %q", i.Op)
+		return
+	}
+	e.emitOperand(i.Right)
+	e.callHost(name)
+	e.localSetSlot(mustSlot(e.loc, i.Dest))
+}
+
+func (e *watEmitter) emitOperand(op mir.Operand) {
+	switch o := op.(type) {
+	case mir.ConstOperand:
+		e.emitConst(o.Value)
+	case mir.VarOperand:
+		if idx, ok := e.layout.closureID(o.Name); ok {
+			e.i32Const(int64(idx))
+			e.callHost("nil_function")
+			return
+		}
+		if o.Name == "None" && !e.layout.globalSet[o.Name] {
+			e.callHost("nil_none")
+			return
+		}
+		slot := e.loc.varSlot(o.Name)
+		if _, ok := e.loc.index[slot]; !ok {
+			e.i64Const(0)
+			return
+		}
+		e.localGetSlot(slot)
+		if e.loc.boxed[slot] {
+			e.callHost("nil_cell_get")
+		}
+	case mir.TempOperand:
+		name := fmt.Sprintf("t_%d", o.ID)
+		if _, ok := e.loc.index[name]; !ok {
+			e.i64Const(0)
+			return
+		}
+		e.localGetSlot(name)
+	default:
+		e.i64Const(0)
+	}
+}
+
+// emitConst pushes a constant in the tagged-word ABI.
+func (e *watEmitter) emitConst(value interface{}) {
+	switch v := value.(type) {
+	case int64:
+		if word, ok := inlineInt(v); ok {
+			e.i64Const(word)
+		} else {
+			e.i64Const(v)
+			e.callHost("nil_int")
+		}
+	case int:
+		if word, ok := inlineInt(int64(v)); ok {
+			e.i64Const(word)
+		} else {
+			e.i64Const(int64(v))
+			e.callHost("nil_int")
+		}
+	case float64:
+		fmt.Fprintf(&e.out, "    f64.const %g\n", v)
+		e.callHost("nil_float")
+	case bool:
+		if v {
+			e.i64Const(tagTrue)
+		} else {
+			e.i64Const(tagFalse)
+		}
+	case string:
+		off := e.layout.strings.intern(v)
+		e.i32Const(int64(off))
+		e.i32Const(int64(len(v)))
+		e.callHost("nil_string")
+	case nil:
+		e.i64Const(tagNil)
+	default:
+		e.i64Const(tagNil)
+	}
+}
+
+// inlineInt reports whether an integer can ride in the tagged word itself.
+// This mirrors nil_int_new in runtime/core/src/value.c: the low three bits
+// must be clear so the tag can occupy them.
+func inlineInt(v int64) (int64, bool) {
+	if v&tagMask != 0 {
+		return 0, false
+	}
+	return v | tagInt, true
+}
+
+// binaryHostOp maps a MIR binary operator to the host call that implements it.
+func binaryHostOp(op string) (string, bool) {
 	switch op {
 	case "+":
-		return opF64Add, true
+		return "nil_add", true
 	case "-":
-		return opF64Sub, true
+		return "nil_sub", true
 	case "*":
-		return opF64Mul, true
+		return "nil_mul", true
 	case "/":
-		return opF64Div, true
-	default:
-		return 0, false
-	}
-}
-
-// floatCmpOp maps a comparison to its f64 opcode. The result is i32 and must
-// be extended to i64 by the caller.
-func floatCmpOp(op string) (byte, bool) {
-	switch op {
-	case "==":
-		return opF64Eq, true
-	case "!=":
-		return opF64Ne, true
-	case "<":
-		return opF64Lt, true
-	case "<=":
-		return opF64Le, true
-	case ">":
-		return opF64Gt, true
-	case ">=":
-		return opF64Ge, true
-	default:
-		return 0, false
-	}
-}
-
-// intBinOp maps an operator to its i64 opcode.
-func intBinOp(op string) byte {
-	switch op {
-	case "-":
-		return opI64Sub
-	case "*":
-		return opI64Mul
-	case "/":
-		return opI64DivS
+		return "nil_div", true
 	case "%":
-		return opI64RemS
+		return "nil_mod", true
 	case "==":
-		return opI64Eq
+		return "nil_eq", true
 	case "!=":
-		return opI64Ne
+		return "nil_ne", true
 	case "<":
-		return opI64LtS
+		return "nil_lt", true
 	case "<=":
-		return opI64LeS
+		return "nil_le", true
 	case ">":
-		return opI64GtS
+		return "nil_gt", true
 	case ">=":
-		return opI64GeS
+		return "nil_ge", true
 	case "&&":
-		return opI64And
+		return "nil_and", true
 	case "||":
-		return opI64Or
+		return "nil_or", true
+	case "[]", ".":
+		return "nil_index_get", true
 	default:
-		return opI64Add
+		return "", false
 	}
 }
 
-// isComparisonOp reports whether op produces an i32 truth value rather than
-// an i64 number. Both emitters extend the result to i64 on store.
-func isComparisonOp(op string) bool {
-	switch op {
-	case "==", "!=", "<", "<=", ">", ">=":
-		return true
-	default:
-		return false
-	}
+// isKnownBuiltin reports whether the host runtime implements a builtin. A name
+// outside this set fails compilation rather than emitting a call that would
+// trap at run time.
+func isKnownBuiltin(name string) bool {
+	_, ok := knownBuiltins[name]
+	return ok
 }
 
-// watBinOp renders an operator for WAT text.
-func watBinOp(op string, isFloat bool) string {
-	if isFloat {
-		switch op {
-		case "+":
-			return "f64.add"
-		case "-":
-			return "f64.sub"
-		case "*":
-			return "f64.mul"
-		case "/":
-			return "f64.div"
-		case "==":
-			return "f64.eq"
-		case "!=":
-			return "f64.ne"
-		case "<":
-			return "f64.lt"
-		case "<=":
-			return "f64.le"
-		case ">":
-			return "f64.gt"
-		case ">=":
-			return "f64.ge"
-		}
-	}
-	switch op {
-	case "-":
-		return "i64.sub"
-	case "*":
-		return "i64.mul"
-	case "/":
-		return "i64.div_s"
-	case "%":
-		return "i64.rem_s"
-	case "==":
-		return "i64.eq"
-	case "!=":
-		return "i64.ne"
-	case "<":
-		return "i64.lt_s"
-	case "<=":
-		return "i64.le_s"
-	case ">":
-		return "i64.gt_s"
-	case ">=":
-		return "i64.ge_s"
-	case "&&":
-		return "i64.and"
-	case "||":
-		return "i64.or"
-	default:
-		return "i64.add"
-	}
+var knownBuiltins = map[string]bool{
+	"len": true, "first": true, "last": true, "rest": true,
+	"push": true, "append": true, "reverse": true, "sort": true,
+	"keys": true, "values": true, "hasKey": true, "indexOf": true, "set": true,
+	"get": true, "substr": true, "str": true, "int": true, "type": true,
+	"lower": true, "upper": true, "trim": true, "split": true, "join": true,
+	"contains": true, "hasPrefix": true, "hasSuffix": true, "replace": true,
+	"assert": true,
+	"isNull": true, "isSome": true, "isNone": true, "isOk": true, "isErr": true,
+	"unwrap": true, "unwrapOr": true, "errValue": true,
+	"Some": true, "None": true, "Ok": true, "Err": true,
+	"print": true, "println": true, "puts": true, "unreachable": true,
+	"time": true, "random": true, "sleep": true,
+	"signal": true, "sget": true, "sset": true, "sver": true,
+	"store": true, "store_get": true, "store_set": true,
+	"reactiveArray": true, "ra_push": true, "ra_len": true,
+	"ra_get": true, "ra_set": true, "batch_begin": true, "batch_end": true,
 }
 
 // watEscape renders a string for a WAT data segment.
@@ -550,807 +1152,89 @@ func watEscape(s string) string {
 	return b.String()
 }
 
-// ─── CONTROL-FLOW ANALYSIS ───────────────────────────────────────────────
-
-// fnView indexes one function's blocks for the region emitters.
-type fnView struct {
-	fn       *mir.Function
-	blocks   map[string]*mir.BasicBlock
-	order    []string
-	pos      map[string]int
-	isHeader map[string]bool
-}
-
-func newFnView(fn *mir.Function) *fnView {
-	v := &fnView{
-		fn:       fn,
-		blocks:   map[string]*mir.BasicBlock{},
-		pos:      map[string]int{},
-		isHeader: map[string]bool{},
-	}
-	for i, bb := range fn.Blocks {
-		v.blocks[bb.ID] = bb
-		v.order = append(v.order, bb.ID)
-		v.pos[bb.ID] = i
-	}
-	for _, id := range v.order {
-		for _, target := range terminatorTargets(v.blocks[id].Terminator) {
-			if pos, ok := v.pos[target]; ok && pos <= v.pos[id] {
-				v.isHeader[target] = true
-			}
-		}
-	}
-	return v
-}
-
-// terminatorTargets lists the blocks a terminator can jump to.
-func terminatorTargets(term mir.Terminator) []string {
-	switch t := term.(type) {
-	case mir.BranchTerminator:
-		return []string{t.TrueTarget, t.FalseTarget}
-	case mir.JumpTerminator:
-		return []string{t.Target}
-	default:
-		return nil
-	}
-}
-
-// loopBodyExit decomposes a loop header ending in a branch into its body and
-// exit blocks.
-//
-// The body is the arm that holds a back edge: a block positioned after the
-// header which jumps to it. Plain reachability cannot answer this, because in
-// a nested loop the exit arm reaches the inner header too — through the
-// enclosing loop (exit_6 jumps to the outer cond, which re-enters the inner
-// one). Only an edge from below the header counts, and the walk never enters
-// the header itself, so an outer cycle cannot disguise an exit as a body.
-func (v *fnView) loopBodyExit(header string) (body, exit string, ok bool) {
-	bb, found := v.blocks[header]
-	if !found {
-		return "", "", false
-	}
-	branch, isBranch := bb.Terminator.(mir.BranchTerminator)
-	if !isBranch {
-		return "", "", false
-	}
-	headerPos, positioned := v.pos[header]
-	if !positioned {
-		return "", "", false
-	}
-	holdsBackEdge := func(arm string) bool {
-		visited := map[string]bool{}
-		stack := []string{arm}
-		for len(stack) > 0 {
-			id := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if id == header || visited[id] {
-				continue
-			}
-			visited[id] = true
-			next, found := v.blocks[id]
-			if !found {
-				continue
-			}
-			for _, target := range terminatorTargets(next.Terminator) {
-				if target == header {
-					if pos, ok := v.pos[id]; ok && pos > headerPos {
-						return true
-					}
-					continue
-				}
-				stack = append(stack, target)
-			}
-		}
-		return false
-	}
-	trueIsBody := holdsBackEdge(branch.TrueTarget)
-	falseIsBody := holdsBackEdge(branch.FalseTarget)
-	switch {
-	case trueIsBody && !falseIsBody:
-		return branch.TrueTarget, branch.FalseTarget, true
-	case falseIsBody && !trueIsBody:
-		return branch.FalseTarget, branch.TrueTarget, true
-	default:
-		return "", "", false
-	}
-}
-
-// CompileToWAT compiles a MIR program to WebAssembly Text (WAT) format
-func (c *Compiler) CompileToWAT(prog *mir.Program) (string, error) {
-	strtab := collectStrings(prog)
+// emitInvokeWAT renders the dispatcher a closure call re-enters through.
+func emitInvokeWAT(layout *moduleLayout) string {
 	var b strings.Builder
-	b.WriteString("(module\n")
-	b.WriteString("  (import \"env\" \"puts\" (func $puts (param i32)))\n")
-	pages := uint32(1)
-	if need := uint32(len(strtab.bytes)/65536 + 1); need > pages {
-		pages = need
-	}
-	fmt.Fprintf(&b, "  (memory (export \"memory\") %d)\n", pages)
-	if len(strtab.bytes) > 0 {
-		fmt.Fprintf(&b, "  (data (i32.const 0) \"%s\")\n", watEscape(string(strtab.bytes)))
-	}
-	b.WriteByte('\n')
-
-	funcIndex := map[string]int{}
-	idx := 1 // 0 is the puts import
-	for _, name := range sortedFunctionNames(prog) {
-		funcIndex[name] = idx
-		idx++
-	}
-	mainIndex := -1
-	if prog.Main != nil {
-		mainIndex = idx
-	}
-	_ = mainIndex
-
-	for _, name := range sortedFunctionNames(prog) {
-		fn := prog.Functions[name]
-		body, err := compileFuncWAT(fn, "$"+name, funcIndex, strtab, false)
-		if err != nil {
-			return "", err
+	b.WriteString("  (func $__nil_invoke (export \"__nil_invoke\") (param $fnid i32) (param $closure i64) (param $args i64) (result i64)\n")
+	for i, name := range layout.userNames {
+		fn := layout.prog.Functions[name]
+		b.WriteString("    local.get $fnid\n")
+		fmt.Fprintf(&b, "    i32.const %d\n", i)
+		b.WriteString("    i32.eq\n")
+		b.WriteString("    if (result i64)\n")
+		if layout.isClosure[name] {
+			b.WriteString("      local.get $closure\n")
 		}
-		b.WriteString(body)
-	}
-	if prog.Main != nil {
-		body, err := compileFuncWAT(prog.Main, "$main", funcIndex, strtab, true)
-		if err != nil {
-			return "", err
+		for arg := range fn.Params {
+			b.WriteString("      local.get $args\n")
+			fmt.Fprintf(&b, "      i32.const %d\n", arg)
+			b.WriteString("      call $__imp_nil_array_at\n")
 		}
-		b.WriteString(body)
+		fmt.Fprintf(&b, "      call $%s\n", layout.watNames[name])
+		b.WriteString("    else\n")
 	}
-
-	b.WriteString(")\n")
-	return b.String(), nil
-}
-
-// compileFuncWAT renders one MIR function. Exported (main) functions carry
-// the export annotation; internal ones are plain.
-func compileFuncWAT(fn *mir.Function, watName string, funcIndex map[string]int, strtab *strTable, exported bool) (string, error) {
-	loc := newLocals()
-	loc.allocate(fn)
-	var b strings.Builder
-	if exported {
-		fmt.Fprintf(&b, "  (func %s (export \"main\") (result i64)\n", watName)
-	} else {
-		fmt.Fprintf(&b, "  (func %s", watName)
-		for _, p := range fn.Params {
-			fmt.Fprintf(&b, " (param %s i64)", paramWATName(p))
-		}
-		b.WriteString(" (result i64)\n")
+	b.WriteString("      i64.const 0 ;; unknown closure id\n")
+	for range layout.userNames {
+		b.WriteString("    end\n")
 	}
-	// Locals beyond the parameters (L7.2).
-	names := make([]string, 0, len(loc.index))
-	for name := range loc.index {
-		isParam := false
-		for _, p := range fn.Params {
-			if name == "p_"+p {
-				isParam = true
-				break
-			}
-		}
-		if !isParam {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		fmt.Fprintf(&b, "    (local $%s i64)\n", name)
-	}
-	e := &watEmitter{view: newFnView(fn), loc: loc, funcIndex: funcIndex, strings: strtab, visited: map[string]bool{}, labels: map[string]string{}}
-	if len(fn.Blocks) > 0 {
-		e.emitSeq(fn.Blocks[0].ID)
-		if e.err != nil {
-			return "", e.err
-		}
-		b.WriteString(e.out.String())
-	}
-	// Every path must leave an i64: a function that falls off the end
-	// returns zero. Code after a return is unreachable but valid.
-	b.WriteString("    i64.const 0\n")
 	b.WriteString("  )\n\n")
-	return b.String(), nil
+	return b.String()
 }
 
-// watEmitter walks one function's regions into WAT text.
-type watEmitter struct {
-	view      *fnView
-	loc       *locals
-	funcIndex map[string]int
-	strings   *strTable
-	out       strings.Builder
-	visited   map[string]bool
-	labels    map[string]string
-	err       error
-}
-
-// fail records the first compile error; emission that cannot represent its
-// input must fail rather than emit a stub zero (experimental backend).
-func (e *watEmitter) fail(format string, args ...interface{}) {
-	if e.err == nil {
-		e.err = fmt.Errorf(format, args...)
-	}
-}
-
-// emitSeq emits a block and whatever linearly follows it.
-func (e *watEmitter) emitSeq(id string) {
-	cur := id
-	for cur != "" {
-		if e.visited[cur] {
-			if label, ok := e.labels[cur]; ok {
-				fmt.Fprintf(&e.out, "    br %s\n", label)
-			} else {
-				// No structured target: trap loudly rather than fall through
-				// into whatever textually follows, which would silently run
-				// the wrong block. Reducible MIR never reaches here.
-				fmt.Fprintf(&e.out, "    unreachable ;; no structured target for jump to %s\n", cur)
-			}
-			return
-		}
-		bb, ok := e.view.blocks[cur]
-		if !ok {
-			fmt.Fprintf(&e.out, "    unreachable ;; unknown block %s\n", cur)
-			return
-		}
-		e.visited[cur] = true
-		e.emitInstructions(bb)
-		switch term := bb.Terminator.(type) {
-		case mir.ReturnTerminator:
-			if term.Value != nil {
-				e.emitOperand(term.Value)
-			} else {
-				e.out.WriteString("    i64.const 0\n")
-			}
-			e.out.WriteString("    return\n")
-			return
-		case mir.JumpTerminator:
-			target := term.Target
-			if e.view.isHeader[target] && !e.visited[target] {
-				e.emitLoop(target)
-				cur = e.view.loopExitOf(target)
-				continue
-			}
-			if label, ok := e.labels[target]; ok {
-				fmt.Fprintf(&e.out, "    br %s\n", label)
-				return
-			}
-			cur = target
-			continue
-		case mir.BranchTerminator:
-			if e.view.isHeader[cur] {
-				if body, exit, ok := e.view.loopBodyExit(cur); ok {
-					_ = body
-					e.emitLoop(cur)
-					cur = exit
-					continue
-				}
-			}
-			cur = e.emitBranch(term)
-			continue
-		default:
-			// No terminator: fall through to the next block in layout order.
-			cur = e.nextInOrder(cur)
-			continue
-		}
-	}
-}
-
-// nextInOrder returns the unvisited block following id in layout order, or
-// "" when control falls off the end.
-func (e *watEmitter) nextInOrder(id string) string {
-	pos, ok := e.view.pos[id]
-	if !ok {
-		return ""
-	}
-	for i := pos + 1; i < len(e.view.order); i++ {
-		if !e.visited[e.view.order[i]] {
-			return e.view.order[i]
-		}
-	}
-	return ""
-}
-
-// emitArm emits one if-arm and returns the block it stopped at: the merge
-// the trailing jump names, or "" when the arm diverges (return) or jumps
-// out through an enclosing label.
-func (e *watEmitter) emitArm(id string) string {
-	cur := id
-	for cur != "" {
-		if e.visited[cur] {
-			if label, ok := e.labels[cur]; ok {
-				fmt.Fprintf(&e.out, "    br %s\n", label)
-			} else {
-				fmt.Fprintf(&e.out, "    unreachable ;; no structured target for jump to %s\n", cur)
-			}
-			return ""
-		}
-		bb, ok := e.view.blocks[cur]
-		if !ok {
-			e.out.WriteString("    unreachable\n")
-			return ""
-		}
-		e.visited[cur] = true
-		e.emitInstructions(bb)
-		switch term := bb.Terminator.(type) {
-		case mir.ReturnTerminator:
-			if term.Value != nil {
-				e.emitOperand(term.Value)
-			} else {
-				e.out.WriteString("    i64.const 0\n")
-			}
-			e.out.WriteString("    return\n")
-			return ""
-		case mir.JumpTerminator:
-			target := term.Target
-			if label, ok := e.labels[target]; ok {
-				fmt.Fprintf(&e.out, "    br %s\n", label)
-				return ""
-			}
-			if e.view.isHeader[target] && !e.visited[target] {
-				e.emitLoop(target)
-				cur = e.view.loopExitOf(target)
-				continue
-			}
-			// A forward jump out of the arm names the merge: stop and let
-			// the if's continuation emit it.
-			return target
-		case mir.BranchTerminator:
-			if e.view.isHeader[cur] {
-				if _, _, ok := e.view.loopBodyExit(cur); ok {
-					e.emitLoop(cur)
-					cur = e.view.loopExitOf(cur)
-					continue
-				}
-			}
-			next := e.emitBranch(term)
-			if next == "" {
-				return ""
-			}
-			cur = next
-			continue
-		default:
-			cur = e.nextInOrder(cur)
-			continue
-		}
-	}
-	return ""
-}
-
-// emitBranch renders cond as an if/else over the two arm regions (L7.1) and
-// returns the block emission continues with.
-func (e *watEmitter) emitBranch(term mir.BranchTerminator) string {
-	e.emitOperand(term.Cond)
-	e.out.WriteString("    i32.wrap_i64\n")
-	e.out.WriteString("    if\n")
-	thenNext := e.emitArm(term.TrueTarget)
-	e.out.WriteString("    else\n")
-	elseNext := e.emitArm(term.FalseTarget)
-	e.out.WriteString("    end\n")
-	if thenNext == elseNext {
-		return thenNext
-	}
-	if thenNext == "" {
-		return elseNext
-	}
-	if elseNext == "" {
-		return thenNext
-	}
-	fmt.Fprintf(&e.out, "    ;; divergent arms %s / %s\n", thenNext, elseNext)
-	return ""
-}
-
-// emitLoop renders a loop header's branch as a block/loop pair (L7.1):
-//
-//	block $exit_h
-//	  loop $loop_h
-//	    <cond code>
-//	    br_if $exit_h (when cond is false)
-//	    <body>
-//	    br $loop_h
-func (e *watEmitter) emitLoop(header string) {
-	loopLabel := "$loop_" + header
-	exitLabel := "$exit_" + header
-	body, exit, ok := e.view.loopBodyExit(header)
-	if !ok {
-		// A header without a decomposable branch (e.g. an infinite loop
-		// whose condition folded away): still a loop, with no exit.
-		fmt.Fprintf(&e.out, "    (block %s\n", exitLabel)
-		fmt.Fprintf(&e.out, "      (loop %s\n", loopLabel)
-		saved := e.labels
-		e.labels = copyLabels(e.labels)
-		e.labels[header] = loopLabel
-		e.emitSeq(header)
-		e.labels = saved
-		fmt.Fprintf(&e.out, "        br %s\n", loopLabel)
-		e.out.WriteString("      )\n")
-		e.out.WriteString("    )\n")
-		return
-	}
-	fmt.Fprintf(&e.out, "    (block %s\n", exitLabel)
-	fmt.Fprintf(&e.out, "      (loop %s\n", loopLabel)
-	// The condition lives in the header block; emit it inline without
-	// following its branch.
-	if bb, found := e.view.blocks[header]; found {
-		e.visited[header] = true
-		e.emitInstructions(bb)
-		if branch, isBranch := bb.Terminator.(mir.BranchTerminator); isBranch {
-			e.emitOperand(branch.Cond)
-			e.out.WriteString("        i64.eqz\n")
-			fmt.Fprintf(&e.out, "        br_if %s\n", exitLabel)
-		}
-	}
-	saved := e.labels
-	e.labels = copyLabels(e.labels)
-	e.labels[header] = loopLabel
-	e.labels[exit] = exitLabel
-	// The arm reports "": it returned or jumped out through a label, so
-	// control never falls through and the back edge below is unreachable
-	// but valid. Any other stop means the body fell through to it, and the
-	// back edge is the loop's.
-	if next := e.emitArm(body); next == "" {
-		e.out.WriteString("      ;; arm diverged; back edge unreachable\n")
-	} else {
-		fmt.Fprintf(&e.out, "        br %s\n", loopLabel)
-	}
-	e.labels = saved
-	e.out.WriteString("      )\n")
-	e.out.WriteString("    )\n")
-}
-
-// loopExitOf answers which block follows a loop: the branch's exit arm, or
-// the next layout block when the header has no decomposable branch.
-func (v *fnView) loopExitOf(header string) string {
-	if _, exit, ok := v.loopBodyExit(header); ok {
-		return exit
-	}
-	if pos, ok := v.pos[header]; ok && pos+1 < len(v.order) {
-		return v.order[pos+1]
-	}
-	return ""
-}
-
-func copyLabels(in map[string]string) map[string]string {
-	out := make(map[string]string, len(in)+2)
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-// emitInstructions renders a block's instructions; every sequence is stack
-// neutral except where noted, because values flow through locals.
-func (e *watEmitter) emitInstructions(bb *mir.BasicBlock) {
-	if bb == nil {
-		return
-	}
-	fmt.Fprintf(&e.out, "    ;; block %s\n", bb.ID)
-	for _, inst := range bb.Instructions {
-		e.emitInstruction(inst)
-	}
-}
-
-func (e *watEmitter) emitInstruction(inst mir.Instruction) {
-	switch i := inst.(type) {
-	case mir.StoreVarInst:
-		e.emitOperand(i.Src)
-		fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.varSlot(i.Name))
-		e.loc.setKind(mir.VarOperand{Name: i.Name}, e.loc.isFloatOperand(i.Src))
-	case mir.LoadVarInst:
-		fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.varSlot(i.Name))
-		fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-		e.loc.setKind(i.Dest, e.loc.isFloatOperand(mir.VarOperand{Name: i.Name}))
-	case mir.AssignInst:
-		e.emitOperand(i.Src)
-		fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-		e.loc.setKind(i.Dest, e.loc.isFloatOperand(i.Src))
-	case mir.BinaryOpInst:
-		e.emitBinaryOp(i)
-	case mir.UnaryOpInst:
-		e.emitUnaryOp(i)
-	case mir.SelectInst:
-		e.emitOperand(i.Cond)
-		e.out.WriteString("    i32.wrap_i64\n")
-		e.out.WriteString("    if (result i64)\n")
-		e.out.WriteString("    (then\n")
-		e.emitOperand(i.True)
-		e.out.WriteString("    )\n")
-		e.out.WriteString("    (else\n")
-		e.emitOperand(i.False)
-		e.out.WriteString("    )\n")
-		e.out.WriteString("    end\n")
-		fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-		e.loc.setKind(i.Dest, e.loc.isFloatOperand(i.True) || e.loc.isFloatOperand(i.False))
-	case mir.CallInst:
-		e.emitCall(i)
-	case mir.AggregateInst:
-		// Lists and hashes have no ABI in linear memory yet (experimental
-		// backend). Emitting zero would silently produce a wrong program,
-		// so compilation fails instead.
-		kind := "list"
-		if i.Hash {
-			kind = "hash"
-		}
-		e.fail("wasm: unsupported %s aggregate: no linear-memory ABI yet (experimental backend)", kind)
-	case mir.SetIndexInst:
-		// L7.5 stub: no container ABI yet, so the address and key are
-		// discarded and the slot takes the stored value. The tee keeps the
-		// assignment-as-expression value the IR promises.
-		e.emitOperand(i.Container)
-		e.out.WriteString("    drop\n")
-		e.emitOperand(i.Key)
-		e.out.WriteString("    drop\n")
-		e.emitOperand(i.Value)
-		if i.Dest != nil {
-			fmt.Fprintf(&e.out, "    local.tee %s\n", e.loc.watName(i.Dest))
-			e.loc.setKind(i.Dest, e.loc.isFloatOperand(i.Value))
-		}
-		e.out.WriteString("    drop\n")
-	default:
-		e.fail("wasm: unsupported MIR instruction %T (experimental backend)", inst)
-	}
-}
-
-// emitBinaryOp renders left, right and the operator, then stores the result.
-// Float arithmetic rides the reinterpret sandwich so every local stays i64:
-// int sides convert, float-bits sides reinterpret, and the f64 result is
-// reinterpreted back. Comparisons extend their i32 result to i64.
-func (e *watEmitter) emitBinaryOp(i mir.BinaryOpInst) {
-	leftFloat := e.loc.isFloatOperand(i.Left)
-	rightFloat := e.loc.isFloatOperand(i.Right)
-	if opcode, ok := floatBinOp(i.Op); ok && (leftFloat || rightFloat) {
-		_ = opcode
-		e.emitOperand(i.Left)
-		if leftFloat {
-			e.out.WriteString("    f64.reinterpret_i64\n")
-		} else {
-			e.out.WriteString("    f64.convert_i64_s\n")
-		}
-		e.emitOperand(i.Right)
-		if rightFloat {
-			e.out.WriteString("    f64.reinterpret_i64\n")
-		} else {
-			e.out.WriteString("    f64.convert_i64_s\n")
-		}
-		fmt.Fprintf(&e.out, "    %s\n", watBinOp(i.Op, true))
-		e.out.WriteString("    i64.reinterpret_f64\n")
-		fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-		e.loc.setKind(i.Dest, true)
-		return
-	}
-	if opcode, ok := floatCmpOp(i.Op); ok && (leftFloat || rightFloat) {
-		_ = opcode
-		e.emitOperand(i.Left)
-		if leftFloat {
-			e.out.WriteString("    f64.reinterpret_i64\n")
-		} else {
-			e.out.WriteString("    f64.convert_i64_s\n")
-		}
-		e.emitOperand(i.Right)
-		if rightFloat {
-			e.out.WriteString("    f64.reinterpret_i64\n")
-		} else {
-			e.out.WriteString("    f64.convert_i64_s\n")
-		}
-		fmt.Fprintf(&e.out, "    %s\n", watBinOp(i.Op, true))
-		e.out.WriteString("    i64.extend_i32_u\n")
-		fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-		e.loc.setKind(i.Dest, false)
-		return
-	}
-	e.emitOperand(i.Left)
-	e.emitOperand(i.Right)
-	fmt.Fprintf(&e.out, "    %s\n", watBinOp(i.Op, false))
-	if isComparisonOp(i.Op) {
-		e.out.WriteString("    i64.extend_i32_u\n")
-	}
-	fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-	e.loc.setKind(i.Dest, false)
-}
-
-func (e *watEmitter) emitUnaryOp(i mir.UnaryOpInst) {
-	switch i.Op {
-	case "-":
-		if e.loc.isFloatOperand(i.Right) {
-			e.emitOperand(i.Right)
-			e.out.WriteString("    f64.reinterpret_i64\n")
-			e.out.WriteString("    f64.neg\n")
-			e.out.WriteString("    i64.reinterpret_f64\n")
-			fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-			e.loc.setKind(i.Dest, true)
-			return
-		}
-		e.out.WriteString("    i64.const 0\n")
-		e.emitOperand(i.Right)
-		e.out.WriteString("    i64.sub\n")
-		fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-		e.loc.setKind(i.Dest, false)
-	default:
-		// "!" and anything else behave as truthiness: eqz maps zero to one.
-		e.emitOperand(i.Right)
-		e.out.WriteString("    i64.eqz\n")
-		e.out.WriteString("    i64.extend_i32_u\n")
-		fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-		e.loc.setKind(i.Dest, false)
-	}
-}
-
-// emitCall renders args and a call (L7.3). Known user functions call by
-// index; console output calls the puts import with an i32 wrap; anything
-// else is an unimplemented builtin and fails compilation rather than
-// inventing a stub-zero result.
-func (e *watEmitter) emitCall(i mir.CallInst) {
-	if idx, ok := e.funcIndex[i.Callee]; ok {
-		for _, arg := range i.Args {
-			e.emitOperand(arg)
-		}
-		fmt.Fprintf(&e.out, "    call $%s ;; funcidx %d\n", i.Callee, idx)
-		e.finishCallValue(i.Dest)
-		return
-	}
-	switch i.Callee {
-	case "puts", "print", "println":
-		if len(i.Args) > 0 {
-			e.emitOperand(i.Args[0])
-		} else {
-			e.out.WriteString("    i64.const 0\n")
-		}
-		e.out.WriteString("    i32.wrap_i64\n")
-		e.out.WriteString("    call $puts\n")
-		if i.Dest != nil {
-			e.out.WriteString("    i64.const 0\n")
-			fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(i.Dest))
-			e.loc.setKind(i.Dest, false)
-		}
-	default:
-		e.fail("wasm: unimplemented builtin %q (experimental backend)", i.Callee)
-	}
-}
-
-// finishCallValue stores or drops a user-function result. Every emitted
-// function returns i64, so the value is always there.
-func (e *watEmitter) finishCallValue(dest mir.Operand) {
-	if dest != nil {
-		fmt.Fprintf(&e.out, "    local.set %s\n", e.loc.watName(dest))
-		e.loc.setKind(dest, false)
-	} else {
-		e.out.WriteString("    drop\n")
-	}
-}
-
-func (e *watEmitter) emitOperand(op mir.Operand) {
-	switch o := op.(type) {
-	case mir.ConstOperand:
-		e.emitConst(o.Value)
-	case mir.VarOperand:
-		slot := e.loc.varSlot(o.Name)
-		if _, ok := e.loc.index[slot]; !ok {
-			fmt.Fprintf(&e.out, "    ;; use of undefined variable %q\n", o.Name)
-			e.out.WriteString("    i64.const 0\n")
-			return
-		}
-		fmt.Fprintf(&e.out, "    local.get $%s\n", slot)
-	case mir.TempOperand:
-		name := fmt.Sprintf("t_%d", o.ID)
-		if _, ok := e.loc.index[name]; !ok {
-			e.out.WriteString("    ;; use of undefined temp\n")
-			e.out.WriteString("    i64.const 0\n")
-			return
-		}
-		fmt.Fprintf(&e.out, "    local.get $%s\n", name)
-	default:
-		e.out.WriteString("    i64.const 0\n")
-	}
-}
-
-// emitConst pushes a constant. Floats ride bit-cast to i64 and strings ride
-// as data-segment offsets extended to i64, so the stack shape never varies.
-func (e *watEmitter) emitConst(value interface{}) {
-	switch v := value.(type) {
-	case int64:
-		fmt.Fprintf(&e.out, "    i64.const %d\n", v)
-	case int:
-		fmt.Fprintf(&e.out, "    i64.const %d\n", v)
-	case float64:
-		fmt.Fprintf(&e.out, "    f64.const %g\n", v)
-		e.out.WriteString("    i64.reinterpret_f64\n")
-	case bool:
-		if v {
-			e.out.WriteString("    i64.const 1\n")
-		} else {
-			e.out.WriteString("    i64.const 0\n")
-		}
-	case string:
-		off := e.strings.intern(v)
-		fmt.Fprintf(&e.out, "    i32.const %d\n", off)
-		e.out.WriteString("    i64.extend_i32_u\n")
-	case nil:
-		e.out.WriteString("    i64.const 0\n")
-	default:
-		e.out.WriteString("    i64.const 0\n")
-	}
-}
-
-// CompileToBinary generates standard WebAssembly binary (.wasm)
-//
-// Section order follows the specification: type, import, function, memory,
-// export, code, data (L7.6). Function indices match the WAT emitter: 0 is
-// the puts import, then user functions in sorted order, then main.
+// CompileToBinary generates standard WebAssembly binary (.wasm).
 func (c *Compiler) CompileToBinary(prog *mir.Program) ([]byte, error) {
-	strtab := collectStrings(prog)
-	userNames := sortedFunctionNames(prog)
-
-	funcIndex := map[string]int{}
-	idx := 1
-	for _, name := range userNames {
-		funcIndex[name] = idx
-		idx++
-	}
-	hasMain := prog.Main != nil
-	mainIdx := -1
-	if hasMain {
-		mainIdx = idx
-	}
-
+	layout := newLayout(prog)
 	var buf bytes.Buffer
 
-	// Magic + version.
 	buf.Write([]byte{0x00, 0x61, 0x73, 0x6d})
 	buf.Write([]byte{0x01, 0x00, 0x00, 0x00})
 
-	// Type section (ID 1): type 0 is (i32) -> () for puts; every user
-	// function and main share (i64*) -> i64 per arity (L7.4).
-	arityList := distinctArities(prog, userNames, hasMain)
-	typeBytes := encodeSection(1, func(b *bytes.Buffer) {
-		writeVarUint(b, uint64(1+len(arityList)))
-		b.WriteByte(0x60)
-		writeVarUint(b, 1)
-		b.WriteByte(vtI32)
-		writeVarUint(b, 0)
-		for _, arity := range arityList {
+	// Type section.
+	typeSec := encodeSection(1, func(b *bytes.Buffer) {
+		writeVarUint(b, uint64(len(layout.types)))
+		for _, t := range layout.types {
 			b.WriteByte(0x60)
-			writeVarUint(b, uint64(arity))
-			for i := 0; i < arity; i++ {
-				b.WriteByte(vtI64)
-			}
-			writeVarUint(b, 1)
-			b.WriteByte(vtI64)
+			writeVarUint(b, uint64(len(t.params)))
+			b.Write(t.params)
+			writeVarUint(b, uint64(len(t.results)))
+			b.Write(t.results)
 		}
 	})
-	buf.Write(typeBytes)
+	buf.Write(typeSec)
 
-	typeOfArity := func(arity int) uint64 {
-		for i, a := range arityList {
-			if a == arity {
-				return uint64(1 + i)
+	// Import section.
+	importSec := encodeSection(2, func(b *bytes.Buffer) {
+		writeVarUint(b, uint64(len(wasmImports)))
+		for i, imp := range wasmImports {
+			writeString(b, "env")
+			writeString(b, imp.name)
+			b.WriteByte(0x00)
+			if i == 0 {
+				writeVarUint(b, 0)
+			} else {
+				writeVarUint(b, uint64(layout.importType[i-1]))
 			}
 		}
-		return 1
-	}
-
-	// Import section (ID 2): env.puts as func 0.
-	importSec := encodeSection(2, func(b *bytes.Buffer) {
-		writeVarUint(b, 1)
-		writeString(b, "env")
-		writeString(b, "puts")
-		b.WriteByte(0x00)
-		writeVarUint(b, 0)
 	})
 	buf.Write(importSec)
 
-	// Function section (ID 3): user functions then main.
+	// Function section.
 	funcSec := encodeSection(3, func(b *bytes.Buffer) {
-		writeVarUint(b, uint64(len(userNames)+boolCount(hasMain)))
-		for _, name := range userNames {
-			writeVarUint(b, typeOfArity(len(prog.Functions[name].Params)))
+		writeVarUint(b, uint64(len(layout.userNames)+boolInt(prog.Main != nil)+2))
+		for _, name := range layout.userNames {
+			writeVarUint(b, uint64(layout.typeOf(name)))
 		}
-		if hasMain {
-			writeVarUint(b, typeOfArity(len(prog.Main.Params)))
+		if prog.Main != nil {
+			writeVarUint(b, uint64(layout.mainType))
 		}
+		writeVarUint(b, uint64(layout.invokeType))
+		writeVarUint(b, uint64(layout.abiType))
 	})
 	buf.Write(funcSec)
 
-	// Memory section (ID 5): one linear memory for string data (L7.5).
+	// Memory section.
 	pages := uint64(1)
-	if need := uint64(len(strtab.bytes)/65536 + 1); need > pages {
+	if need := uint64(len(layout.strings.bytes)/65536 + 1); need > pages {
 		pages = need
 	}
 	memorySec := encodeSection(5, func(b *bytes.Buffer) {
@@ -1360,50 +1244,72 @@ func (c *Compiler) CompileToBinary(prog *mir.Program) ([]byte, error) {
 	})
 	buf.Write(memorySec)
 
-	// Export section (ID 7): memory and main.
+	// Global section.
+	if len(layout.globals) > 0 {
+		globalSec := encodeSection(6, func(b *bytes.Buffer) {
+			writeVarUint(b, uint64(len(layout.globals)))
+			for range layout.globals {
+				b.WriteByte(vtI64)
+				b.WriteByte(0x01)
+				b.WriteByte(opI64Const)
+				writeVarInt(b, 0)
+				b.WriteByte(opEnd)
+			}
+		})
+		buf.Write(globalSec)
+	}
+
+	// Export section.
 	exportSec := encodeSection(7, func(b *bytes.Buffer) {
-		count := 1 + boolCount(hasMain)
+		count := 3 + boolInt(prog.Main != nil)
 		writeVarUint(b, uint64(count))
 		writeString(b, "memory")
 		b.WriteByte(0x02)
 		writeVarUint(b, 0)
-		if hasMain {
+		if prog.Main != nil {
 			writeString(b, "main")
 			b.WriteByte(0x00)
-			writeVarUint(b, uint64(mainIdx))
+			writeVarUint(b, uint64(layout.mainIndex))
 		}
+		writeString(b, "__nil_invoke")
+		b.WriteByte(0x00)
+		writeVarUint(b, uint64(layout.invokeIdx))
+		writeString(b, "__nil_abi")
+		b.WriteByte(0x00)
+		writeVarUint(b, uint64(layout.abiIdx))
 	})
 	buf.Write(exportSec)
 
-	// Code section (ID 10). Bodies are emitted first so a compile error
-	// aborts the whole binary instead of producing a truncated section.
+	// Code section.
 	var bodies bytes.Buffer
-	for _, name := range userNames {
-		if err := emitFuncBody(&bodies, prog.Functions[name], funcIndex, strtab); err != nil {
+	for _, name := range layout.userNames {
+		if err := emitFuncBody(&bodies, layout.prog.Functions[name], layout, layout.isClosure[name]); err != nil {
 			return nil, err
 		}
 	}
-	if hasMain {
-		if err := emitFuncBody(&bodies, prog.Main, funcIndex, strtab); err != nil {
+	if prog.Main != nil {
+		if err := emitFuncBody(&bodies, prog.Main, layout, false); err != nil {
 			return nil, err
 		}
 	}
+	bodies.Write(emitInvokeBody(layout))
+	bodies.Write(emitABIBody())
 	codeSec := encodeSection(10, func(b *bytes.Buffer) {
-		writeVarUint(b, uint64(len(userNames)+boolCount(hasMain)))
+		writeVarUint(b, uint64(len(layout.userNames)+boolInt(prog.Main != nil)+2))
 		b.Write(bodies.Bytes())
 	})
 	buf.Write(codeSec)
 
-	// Data section (ID 11): the interned strings.
-	if len(strtab.bytes) > 0 {
+	// Data section.
+	if len(layout.strings.bytes) > 0 {
 		dataSec := encodeSection(11, func(b *bytes.Buffer) {
 			writeVarUint(b, 1)
 			b.WriteByte(0x00)
 			b.WriteByte(opI32Const)
-			writeVarUint(b, 0)
+			writeVarInt(b, 0)
 			b.WriteByte(opEnd)
-			writeVarUint(b, uint64(len(strtab.bytes)))
-			b.Write(strtab.bytes)
+			writeVarUint(b, uint64(len(layout.strings.bytes)))
+			b.Write(layout.strings.bytes)
 		})
 		buf.Write(dataSec)
 	}
@@ -1411,39 +1317,20 @@ func (c *Compiler) CompileToBinary(prog *mir.Program) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// distinctArities lists every parameter count used, ascending.
-func distinctArities(prog *mir.Program, userNames []string, hasMain bool) []int {
-	seen := map[int]bool{}
-	var out []int
-	add := func(arity int) {
-		if !seen[arity] {
-			seen[arity] = true
-			out = append(out, arity)
+// emitFuncBody writes one code entry: locals followed by the body and end.
+func emitFuncBody(b *bytes.Buffer, fn *mir.Function, layout *moduleLayout, closure bool) error {
+	loc := newLocals(closure)
+	loc.allocate(fn)
+	e := &binEmitter{
+		layout: layout,
+		loc:    loc,
+	}
+	if len(fn.Blocks) > 0 {
+		e.emitBody(fn)
+		if e.err != nil {
+			return e.err
 		}
 	}
-	for _, name := range userNames {
-		add(len(prog.Functions[name].Params))
-	}
-	if hasMain {
-		add(len(prog.Main.Params))
-	}
-	sort.Ints(out)
-	return out
-}
-
-// boolCount renders a presence flag as 0 or 1 for section counts.
-func boolCount(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
-// emitFuncBody writes one code entry: locals followed by the region
-// expression and end.
-func emitFuncBody(b *bytes.Buffer, fn *mir.Function, funcIndex map[string]int, strtab *strTable) error {
-	loc := newLocals()
-	loc.allocate(fn)
 	var body bytes.Buffer
 	if n := loc.count(); n > 0 {
 		writeVarUint(&body, 1)
@@ -1452,16 +1339,7 @@ func emitFuncBody(b *bytes.Buffer, fn *mir.Function, funcIndex map[string]int, s
 	} else {
 		writeVarUint(&body, 0)
 	}
-	e := &binEmitter{view: newFnView(fn), loc: loc, funcIndex: funcIndex, strings: strtab, visited: map[string]bool{}, labels: map[string]uint32{}, depths: map[string]uint32{}}
-	if len(fn.Blocks) > 0 {
-		e.emitSeq(fn.Blocks[0].ID)
-		if e.err != nil {
-			return e.err
-		}
-	}
 	body.Write(e.out.Bytes())
-	// Fall-off-the-end zero, mirroring the WAT emitter.
-	body.WriteByte(opI64Const)
 	writeVarInt(&body, 0)
 	body.WriteByte(opEnd)
 
@@ -1470,257 +1348,184 @@ func emitFuncBody(b *bytes.Buffer, fn *mir.Function, funcIndex map[string]int, s
 	return nil
 }
 
-// binEmitter mirrors watEmitter into opcodes. Labels map block IDs to the
-// relative depth their br targets: depth 0 is the innermost enclosing
-// block/loop.
-type binEmitter struct {
-	view      *fnView
-	loc       *locals
-	funcIndex map[string]int
-	strings   *strTable
-	out       bytes.Buffer
-	visited   map[string]bool
-	labels    map[string]uint32
-	depths    map[string]uint32
-	stack     []string
-	err       error
+// emitABIBody writes the __nil_abi function: (func (result i32) i32.const N).
+func emitABIBody() []byte {
+	var body bytes.Buffer
+	writeVarUint(&body, 0) // no locals
+	body.WriteByte(opI32Const)
+	writeVarInt(&body, wasmHostABIVersion)
+	body.WriteByte(opEnd)
+	var out bytes.Buffer
+	writeVarUint(&out, uint64(body.Len()))
+	out.Write(body.Bytes())
+	return out.Bytes()
 }
 
-// fail records the first compile error (see watEmitter.fail).
+// emitInvokeBody writes the closure dispatcher.
+func emitInvokeBody(layout *moduleLayout) []byte {
+	var body bytes.Buffer
+	writeVarUint(&body, 0) // no locals; params are 0,1,2
+	for i, name := range layout.userNames {
+		fn := layout.prog.Functions[name]
+		body.WriteByte(opLocalGet)
+		writeVarUint(&body, 0)
+		body.WriteByte(opI32Const)
+		writeVarInt(&body, int64(i))
+		body.WriteByte(opI32Eq)
+		body.WriteByte(opIf)
+		body.WriteByte(vtI64)
+		if layout.isClosure[name] {
+			body.WriteByte(opLocalGet)
+			writeVarUint(&body, 1)
+		}
+		for arg := range fn.Params {
+			body.WriteByte(opLocalGet)
+			writeVarUint(&body, 2)
+			body.WriteByte(opI32Const)
+			writeVarInt(&body, int64(arg))
+			body.WriteByte(opCall)
+			writeVarUint(&body, uint64(importIndex("nil_array_at")))
+		}
+		body.WriteByte(opCall)
+		writeVarUint(&body, uint64(layout.funcIndex[name]))
+		body.WriteByte(opElse)
+	}
+	body.WriteByte(opI64Const)
+	writeVarInt(&body, 0)
+	for range layout.userNames {
+		body.WriteByte(opEnd)
+	}
+	body.WriteByte(opEnd)
+
+	var out bytes.Buffer
+	writeVarUint(&out, uint64(body.Len()))
+	out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+// binEmitter mirrors watEmitter into opcodes.
+type binEmitter struct {
+	layout *moduleLayout
+	loc    *locals
+	out    bytes.Buffer
+	err    error
+}
+
 func (e *binEmitter) fail(format string, args ...interface{}) {
 	if e.err == nil {
 		e.err = fmt.Errorf(format, args...)
 	}
 }
 
-// pushLabel opens a block/loop scope for id.
-func (e *binEmitter) pushLabel(id string) {
-	e.stack = append(e.stack, id)
-	e.refreshDepths()
+func (e *binEmitter) callHost(name string) {
+	e.out.WriteByte(opCall)
+	writeVarUint(&e.out, uint64(importIndex(name)))
 }
 
-// popLabel closes the innermost scope.
-func (e *binEmitter) popLabel() {
-	if len(e.stack) > 0 {
-		e.stack = e.stack[:len(e.stack)-1]
-	}
-	e.refreshDepths()
+func (e *binEmitter) callUser(name string) {
+	e.out.WriteByte(opCall)
+	writeVarUint(&e.out, uint64(e.layout.funcIndex[name]))
 }
 
-func (e *binEmitter) refreshDepths() {
-	e.depths = map[string]uint32{}
-	for i, id := range e.stack {
-		e.depths[id] = uint32(len(e.stack) - 1 - i)
-	}
+func (e *binEmitter) i32Const(v int64) {
+	e.out.WriteByte(opI32Const)
+	writeVarInt(&e.out, v)
 }
 
-// emitSeq emits a block and whatever linearly follows it.
-func (e *binEmitter) emitSeq(id string) {
-	cur := id
-	for cur != "" {
-		if e.visited[cur] {
-			if depth, ok := e.depths[cur]; ok {
-				e.out.WriteByte(opBr)
-				writeVarUint(&e.out, uint64(depth))
-			} else {
-				e.out.WriteByte(0x00) // unreachable: no structured target
-			}
-			return
-		}
-		bb, ok := e.view.blocks[cur]
-		if !ok {
-			e.out.WriteByte(0x00) // unreachable
-			return
-		}
-		e.visited[cur] = true
-		e.emitInstructions(bb)
-		switch term := bb.Terminator.(type) {
-		case mir.ReturnTerminator:
-			if term.Value != nil {
-				e.emitOperand(term.Value)
-			} else {
-				e.out.WriteByte(opI64Const)
-				writeVarInt(&e.out, 0)
-			}
-			e.out.WriteByte(opReturn)
-			return
-		case mir.JumpTerminator:
-			target := term.Target
-			if e.view.isHeader[target] && !e.visited[target] {
-				e.emitLoop(target)
-				cur = e.view.loopExitOf(target)
-				continue
-			}
-			if _, ok := e.depths[target]; ok {
-				e.out.WriteByte(opBr)
-				writeVarUint(&e.out, uint64(e.depths[target]))
-				return
-			}
-			cur = target
-			continue
-		case mir.BranchTerminator:
-			if e.view.isHeader[cur] {
-				if _, _, ok := e.view.loopBodyExit(cur); ok {
-					e.emitLoop(cur)
-					cur = e.view.loopExitOf(cur)
-					continue
-				}
-			}
-			cur = e.emitBranch(term)
-			continue
-		default:
-			cur = e.nextInOrder(cur)
-			continue
-		}
-	}
+func (e *binEmitter) i64Const(v int64) {
+	e.out.WriteByte(opI64Const)
+	writeVarInt(&e.out, v)
 }
 
-func (e *binEmitter) nextInOrder(id string) string {
-	pos, ok := e.view.pos[id]
-	if !ok {
-		return ""
-	}
-	for i := pos + 1; i < len(e.view.order); i++ {
-		if !e.visited[e.view.order[i]] {
-			return e.view.order[i]
-		}
-	}
-	return ""
+func (e *binEmitter) localGet(slot string) {
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, uint64(e.loc.index[slot]))
 }
 
-// emitArm emits one if-arm and returns the block it stopped at.
-func (e *binEmitter) emitArm(id string) string {
-	cur := id
-	for cur != "" {
-		if e.visited[cur] {
-			if depth, ok := e.depths[cur]; ok {
-				e.out.WriteByte(opBr)
-				writeVarUint(&e.out, uint64(depth))
-			} else {
-				e.out.WriteByte(0x00) // unreachable: no structured target
-			}
-			return ""
-		}
-		bb, ok := e.view.blocks[cur]
-		if !ok {
-			e.out.WriteByte(0x00)
-			return ""
-		}
-		e.visited[cur] = true
-		e.emitInstructions(bb)
-		switch term := bb.Terminator.(type) {
-		case mir.ReturnTerminator:
-			if term.Value != nil {
-				e.emitOperand(term.Value)
-			} else {
-				e.out.WriteByte(opI64Const)
-				writeVarInt(&e.out, 0)
-			}
-			e.out.WriteByte(opReturn)
-			return ""
-		case mir.JumpTerminator:
-			target := term.Target
-			if depth, ok := e.depths[target]; ok {
-				e.out.WriteByte(opBr)
-				writeVarUint(&e.out, uint64(depth))
-				return ""
-			}
-			if e.view.isHeader[target] && !e.visited[target] {
-				e.emitLoop(target)
-				cur = e.view.loopExitOf(target)
-				continue
-			}
-			return target
-		case mir.BranchTerminator:
-			if e.view.isHeader[cur] {
-				if _, _, ok := e.view.loopBodyExit(cur); ok {
-					e.emitLoop(cur)
-					cur = e.view.loopExitOf(cur)
-					continue
-				}
-			}
-			next := e.emitBranch(term)
-			if next == "" {
-				return ""
-			}
-			cur = next
-			continue
-		default:
-			cur = e.nextInOrder(cur)
-			continue
-		}
-	}
-	return ""
+func (e *binEmitter) localSet(slot string) {
+	e.out.WriteByte(opLocalSet)
+	writeVarUint(&e.out, uint64(e.loc.index[slot]))
 }
 
-// emitBranch renders cond, an if/else pair and end (0x04/0x05/0x0b), and
-// returns the block emission continues with.
-func (e *binEmitter) emitBranch(term mir.BranchTerminator) string {
-	e.emitOperand(term.Cond)
-	e.out.WriteByte(opI32WrapI64)
-	e.out.WriteByte(opIf)
-	e.out.WriteByte(btEmpty)
-	thenNext := e.emitArm(term.TrueTarget)
-	e.out.WriteByte(opElse)
-	elseNext := e.emitArm(term.FalseTarget)
-	e.out.WriteByte(opEnd)
-	if thenNext == elseNext {
-		return thenNext
-	}
-	if thenNext == "" {
-		return elseNext
-	}
-	if elseNext == "" {
-		return thenNext
-	}
-	return ""
+func (e *binEmitter) drop() { e.out.WriteByte(opDrop) }
+
+func (e *binEmitter) emitCond(op mir.Operand) {
+	e.emitOperand(op)
+	e.callHost("nil_truthy")
 }
 
-// emitLoop renders a block/loop pair (0x02/0x03) with br (0x0c) and br_if
-// (0x0d) edges (L7.1).
-func (e *binEmitter) emitLoop(header string) {
-	body, exit, ok := e.view.loopBodyExit(header)
-	if !ok {
-		e.out.WriteByte(opBlock)
-		e.out.WriteByte(btEmpty)
-		e.pushLabel("block_" + header)
-		e.out.WriteByte(opLoop)
-		e.out.WriteByte(btEmpty)
-		e.pushLabel(header)
-		e.emitSeq(header)
-		e.out.WriteByte(opBr)
-		writeVarUint(&e.out, uint64(e.depths[header]))
-		e.popLabel()
-		e.out.WriteByte(opEnd)
-		e.popLabel()
-		e.out.WriteByte(opEnd)
-		return
+func (e *binEmitter) emitBody(fn *mir.Function) {
+	pc := e.loc.pc()
+	index := make(map[string]int, len(fn.Blocks))
+	for i, bb := range fn.Blocks {
+		index[bb.ID] = i
 	}
-	e.out.WriteByte(opBlock)
-	e.out.WriteByte(btEmpty)
-	e.pushLabel(exit)
+	e.i64Const(0)
+	e.localSet(pc)
 	e.out.WriteByte(opLoop)
 	e.out.WriteByte(btEmpty)
-	e.pushLabel(header)
-	if bb, found := e.view.blocks[header]; found {
-		e.visited[header] = true
+	e.out.WriteByte(opBlock)
+	e.out.WriteByte(btEmpty)
+	for i, bb := range fn.Blocks {
+		e.localGet(pc)
+		e.i64Const(int64(i))
+		e.out.WriteByte(opI64Eq)
+		e.out.WriteByte(opIf)
+		e.out.WriteByte(btEmpty)
 		e.emitInstructions(bb)
-		if branch, isBranch := bb.Terminator.(mir.BranchTerminator); isBranch {
-			e.emitOperand(branch.Cond)
-			e.out.WriteByte(opI64Eqz)
-			e.out.WriteByte(opBrIf)
-			writeVarUint(&e.out, uint64(e.depths[exit]))
+		e.emitTerminator(fn, i, index, pc)
+		e.out.WriteByte(opEnd)
+	}
+	e.out.WriteByte(opBr)
+	writeVarUint(&e.out, 1) // $exit
+	e.out.WriteByte(opEnd)
+	e.out.WriteByte(opEnd)
+}
+
+func (e *binEmitter) emitTerminator(fn *mir.Function, position int, index map[string]int, pc string) {
+	setPC := func(block string) {
+		target, ok := index[block]
+		if !ok {
+			e.fail("wasm: jump to unknown block %q", block)
+			return
+		}
+		e.i64Const(int64(target))
+		e.localSet(pc)
+	}
+	switch term := fn.Blocks[position].Terminator.(type) {
+	case mir.ReturnTerminator:
+		if term.Value != nil {
+			e.emitOperand(term.Value)
+		} else {
+			e.i64Const(0)
+		}
+		e.out.WriteByte(opReturn)
+	case mir.JumpTerminator:
+		setPC(term.Target)
+		e.out.WriteByte(opBr)
+		writeVarUint(&e.out, 2) // $dispatch
+	case mir.BranchTerminator:
+		e.emitCond(term.Cond)
+		e.out.WriteByte(opI32WrapI64)
+		e.out.WriteByte(opIf)
+		e.out.WriteByte(btEmpty)
+		setPC(term.TrueTarget)
+		e.out.WriteByte(opElse)
+		setPC(term.FalseTarget)
+		e.out.WriteByte(opEnd)
+		e.out.WriteByte(opBr)
+		writeVarUint(&e.out, 2)
+	default:
+		if position+1 < len(fn.Blocks) {
+			e.i64Const(int64(position + 1))
+			e.localSet(pc)
+			e.out.WriteByte(opBr)
+			writeVarUint(&e.out, 2)
+		} else {
+			e.out.WriteByte(opBr)
+			writeVarUint(&e.out, 1)
 		}
 	}
-	// The back edge is unreachable but valid when the arm diverged
-	// (returned or jumped out through a label); otherwise it is the loop's.
-	e.emitArm(body)
-	e.out.WriteByte(opBr)
-	writeVarUint(&e.out, uint64(e.depths[header]))
-	e.popLabel()
-	e.out.WriteByte(opEnd)
-	e.popLabel()
-	e.out.WriteByte(opEnd)
 }
 
 func (e *binEmitter) emitInstructions(bb *mir.BasicBlock) {
@@ -1735,27 +1540,18 @@ func (e *binEmitter) emitInstructions(bb *mir.BasicBlock) {
 func (e *binEmitter) emitInstruction(inst mir.Instruction) {
 	switch i := inst.(type) {
 	case mir.StoreVarInst:
-		e.emitOperand(i.Src)
-		e.out.WriteByte(opLocalSet)
-		writeVarUint(&e.out, uint64(e.loc.index[e.loc.varSlot(i.Name)]))
-		e.loc.setKind(mir.VarOperand{Name: i.Name}, e.loc.isFloatOperand(i.Src))
+		e.emitStoreVar(i)
 	case mir.LoadVarInst:
-		e.out.WriteByte(opLocalGet)
-		writeVarUint(&e.out, uint64(e.loc.index[e.loc.varSlot(i.Name)]))
-		e.out.WriteByte(opLocalSet)
-		writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-		e.loc.setKind(i.Dest, e.loc.isFloatOperand(mir.VarOperand{Name: i.Name}))
+		e.emitLoadVar(i)
 	case mir.AssignInst:
 		e.emitOperand(i.Src)
-		e.out.WriteByte(opLocalSet)
-		writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-		e.loc.setKind(i.Dest, e.loc.isFloatOperand(i.Src))
+		e.localSet(mustSlot(e.loc, i.Dest))
 	case mir.BinaryOpInst:
 		e.emitBinaryOp(i)
 	case mir.UnaryOpInst:
 		e.emitUnaryOp(i)
 	case mir.SelectInst:
-		e.emitOperand(i.Cond)
+		e.emitCond(i.Cond)
 		e.out.WriteByte(opI32WrapI64)
 		e.out.WriteByte(opIf)
 		e.out.WriteByte(vtI64)
@@ -1763,143 +1559,266 @@ func (e *binEmitter) emitInstruction(inst mir.Instruction) {
 		e.out.WriteByte(opElse)
 		e.emitOperand(i.False)
 		e.out.WriteByte(opEnd)
-		e.out.WriteByte(opLocalSet)
-		writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-		e.loc.setKind(i.Dest, e.loc.isFloatOperand(i.True) || e.loc.isFloatOperand(i.False))
+		e.localSet(mustSlot(e.loc, i.Dest))
 	case mir.CallInst:
 		e.emitCall(i)
+	case mir.CallValueInst:
+		e.emitCallValue(i)
 	case mir.AggregateInst:
-		kind := "list"
-		if i.Hash {
-			kind = "hash"
-		}
-		e.fail("wasm: unsupported %s aggregate: no linear-memory ABI yet (experimental backend)", kind)
+		e.emitAggregate(i)
 	case mir.SetIndexInst:
-		e.emitOperand(i.Container)
-		e.out.WriteByte(opDrop)
-		e.emitOperand(i.Key)
-		e.out.WriteByte(opDrop)
-		e.emitOperand(i.Value)
-		if i.Dest != nil {
-			e.out.WriteByte(opLocalTee)
-			writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-			e.loc.setKind(i.Dest, e.loc.isFloatOperand(i.Value))
+		e.emitSetIndex(i)
+	case mir.LoadFreeInst:
+		if !e.loc.closure {
+			e.fail("wasm: getfree in a function with no closure")
+			return
 		}
-		e.out.WriteByte(opDrop)
+		e.localGet("p___closure")
+		e.i32Const(int64(i.Index))
+		e.callHost("nil_closure_get")
+		e.localSet(mustSlot(e.loc, i.Dest))
+	case mir.StoreFreeInst:
+		if !e.loc.closure {
+			e.fail("wasm: setfree in a function with no closure")
+			return
+		}
+		e.localGet("p___closure")
+		e.i32Const(int64(i.Index))
+		e.emitOperand(i.Src)
+		e.callHost("nil_closure_set")
+		e.drop()
+	case mir.LoadFreeCellInst:
+		if !e.loc.closure {
+			e.fail("wasm: getfreecell in a function with no closure")
+			return
+		}
+		e.localGet("p___closure")
+		e.i32Const(int64(i.Index))
+		e.callHost("nil_closure_cell")
+		e.localSet(mustSlot(e.loc, i.Dest))
+	case mir.BoxLocalInst:
+		e.emitBoxLocal(i)
+	case mir.ClosureInst:
+		e.emitClosure(i)
+	case mir.TaskInst:
+		e.fail("wasm: task is not implemented (experimental backend)")
+	case mir.AwaitInst:
+		e.fail("wasm: await is not implemented (experimental backend)")
 	default:
 		e.fail("wasm: unsupported MIR instruction %T (experimental backend)", inst)
 	}
 }
 
-func (e *binEmitter) emitBinaryOp(i mir.BinaryOpInst) {
-	leftFloat := e.loc.isFloatOperand(i.Left)
-	rightFloat := e.loc.isFloatOperand(i.Right)
-	emitSide := func(op mir.Operand, isFloat bool) {
-		e.emitOperand(op)
-		if isFloat {
-			e.out.WriteByte(opF64ReinterpretI64)
-		} else {
-			e.out.WriteByte(opF64ConvertI64S)
-		}
-	}
-	if opcode, ok := floatBinOp(i.Op); ok && (leftFloat || rightFloat) {
-		emitSide(i.Left, leftFloat)
-		emitSide(i.Right, rightFloat)
-		e.out.WriteByte(opcode)
-		e.out.WriteByte(opI64ReinterpretF64)
-		e.out.WriteByte(opLocalSet)
-		writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-		e.loc.setKind(i.Dest, true)
+func (e *binEmitter) emitLoadVar(i mir.LoadVarInst) {
+	if !i.Local && e.layout.globalSet[i.Name] {
+		e.out.WriteByte(opGlobalGet)
+		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		e.localSet(mustSlot(e.loc, i.Dest))
 		return
 	}
-	if opcode, ok := floatCmpOp(i.Op); ok && (leftFloat || rightFloat) {
-		emitSide(i.Left, leftFloat)
-		emitSide(i.Right, rightFloat)
-		e.out.WriteByte(opcode)
-		e.out.WriteByte(opI64ExtendI32U)
-		e.out.WriteByte(opLocalSet)
-		writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-		e.loc.setKind(i.Dest, false)
+	slot := e.loc.varSlot(i.Name)
+	if _, ok := e.loc.index[slot]; !ok {
+		if i.Name == "None" {
+			e.callHost("nil_none")
+			e.localSet(mustSlot(e.loc, i.Dest))
+			return
+		}
+		e.i64Const(0)
+		e.localSet(mustSlot(e.loc, i.Dest))
+		return
+	}
+	e.localGet(slot)
+	if e.loc.boxed[slot] {
+		e.callHost("nil_cell_get")
+	}
+	e.localSet(mustSlot(e.loc, i.Dest))
+}
+
+func (e *binEmitter) emitStoreVar(i mir.StoreVarInst) {
+	if !i.Local && e.layout.globalSet[i.Name] {
+		e.emitOperand(i.Src)
+		e.out.WriteByte(opGlobalSet)
+		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		return
+	}
+	slot := e.loc.varSlot(i.Name)
+	if _, ok := e.loc.index[slot]; !ok {
+		e.loc.index[slot] = len(e.loc.index)
+	}
+	if e.loc.boxed[slot] {
+		e.localGet(slot)
+		e.emitOperand(i.Src)
+		e.callHost("nil_cell_set")
+		e.drop()
+		return
+	}
+	e.emitOperand(i.Src)
+	e.localSet(slot)
+}
+
+func (e *binEmitter) emitBoxLocal(i mir.BoxLocalInst) {
+	slot := e.loc.varSlot(i.Name)
+	dest := mustSlot(e.loc, i.Dest)
+	if e.loc.boxed[slot] {
+		e.localGet(slot)
+		e.localSet(dest)
+		return
+	}
+	e.localGet(slot)
+	e.callHost("nil_cell_new")
+	e.out.WriteByte(opLocalTee)
+	writeVarUint(&e.out, uint64(e.loc.index[dest]))
+	e.localSet(slot)
+	e.loc.boxed[slot] = true
+}
+
+func (e *binEmitter) emitAggregate(i mir.AggregateInst) {
+	dest := mustSlot(e.loc, i.Dest)
+	if i.Hash {
+		if len(i.Elems)%2 != 0 {
+			e.fail("wasm: hash literal has an odd number of elements")
+			return
+		}
+		e.i32Const(int64(len(i.Elems) / 2))
+		e.callHost("nil_map_new")
+		e.localSet(dest)
+		for j := 0; j+1 < len(i.Elems); j += 2 {
+			e.localGet(dest)
+			e.emitOperand(i.Elems[j])
+			e.emitOperand(i.Elems[j+1])
+			e.callHost("nil_map_set")
+			e.drop()
+		}
+		return
+	}
+	e.i32Const(int64(len(i.Elems)))
+	e.callHost("nil_array_new")
+	e.localSet(dest)
+	for _, elem := range i.Elems {
+		e.localGet(dest)
+		e.emitOperand(elem)
+		e.callHost("nil_array_push")
+		e.drop()
+	}
+}
+
+func (e *binEmitter) emitSetIndex(i mir.SetIndexInst) {
+	e.emitOperand(i.Container)
+	e.emitOperand(i.Key)
+	e.emitOperand(i.Value)
+	e.callHost("nil_index_set")
+	if i.Dest != nil {
+		e.localSet(mustSlot(e.loc, i.Dest))
+	} else {
+		e.drop()
+	}
+}
+
+func (e *binEmitter) emitClosure(i mir.ClosureInst) {
+	caps := e.loc.scratch("caps")
+	e.i32Const(int64(len(i.Free)))
+	e.callHost("nil_array_new")
+	e.localSet(caps)
+	for _, free := range i.Free {
+		e.localGet(caps)
+		e.emitOperand(free)
+		e.callHost("nil_array_push")
+		e.drop()
+	}
+	fnIdx, ok := e.layout.closureID(i.Fn)
+	if !ok {
+		e.fail("wasm: closure over undefined function %q", i.Fn)
+		return
+	}
+	e.i32Const(int64(fnIdx))
+	e.localGet(caps)
+	e.callHost("nil_closure_new")
+	e.localSet(mustSlot(e.loc, i.Dest))
+}
+
+func (e *binEmitter) emitArgsArray(args []mir.Operand) string {
+	scratch := e.loc.scratch("args")
+	e.i32Const(int64(len(args)))
+	e.callHost("nil_array_new")
+	e.localSet(scratch)
+	for _, arg := range args {
+		e.localGet(scratch)
+		e.emitOperand(arg)
+		e.callHost("nil_array_push")
+		e.drop()
+	}
+	return scratch
+}
+
+func (e *binEmitter) emitCall(i mir.CallInst) {
+	if _, ok := e.layout.funcIndex[i.Callee]; ok {
+		fn := e.layout.prog.Functions[i.Callee]
+		if e.layout.isClosure[i.Callee] {
+			if len(fn.Free) > 0 {
+				e.fail("wasm: direct call to closure %q with captured variables", i.Callee)
+				return
+			}
+			e.i64Const(0)
+		}
+		for _, arg := range i.Args {
+			e.emitOperand(arg)
+		}
+		e.callUser(i.Callee)
+		e.finishCallValue(i.Dest)
+		return
+	}
+	if !isKnownBuiltin(i.Callee) {
+		e.fail("wasm: unimplemented builtin %q (experimental backend)", i.Callee)
+		return
+	}
+	args := e.emitArgsArray(i.Args)
+	off := e.layout.strings.intern(i.Callee)
+	e.i32Const(int64(off))
+	e.i32Const(int64(len(i.Callee)))
+	e.localGet(args)
+	e.callHost("nil_builtin")
+	e.finishCallValue(i.Dest)
+}
+
+func (e *binEmitter) emitCallValue(i mir.CallValueInst) {
+	args := e.emitArgsArray(i.Args)
+	e.emitOperand(i.Callee)
+	e.localGet(args)
+	e.callHost("nil_call")
+	e.finishCallValue(i.Dest)
+}
+
+func (e *binEmitter) finishCallValue(dest mir.Operand) {
+	if dest != nil {
+		e.localSet(mustSlot(e.loc, dest))
+	} else {
+		e.drop()
+	}
+}
+
+func (e *binEmitter) emitBinaryOp(i mir.BinaryOpInst) {
+	name, ok := binaryHostOp(i.Op)
+	if !ok {
+		e.fail("wasm: unsupported binary operator %q", i.Op)
 		return
 	}
 	e.emitOperand(i.Left)
 	e.emitOperand(i.Right)
-	e.out.WriteByte(intBinOp(i.Op))
-	if isComparisonOp(i.Op) {
-		e.out.WriteByte(opI64ExtendI32U)
-	}
-	e.out.WriteByte(opLocalSet)
-	writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-	e.loc.setKind(i.Dest, false)
+	e.callHost(name)
+	e.localSet(mustSlot(e.loc, i.Dest))
 }
 
 func (e *binEmitter) emitUnaryOp(i mir.UnaryOpInst) {
-	if i.Op == "-" && !e.loc.isFloatOperand(i.Right) {
-		e.out.WriteByte(opI64Const)
-		writeVarInt(&e.out, 0)
-		e.emitOperand(i.Right)
-		e.out.WriteByte(opI64Sub)
-		e.out.WriteByte(opLocalSet)
-		writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-		e.loc.setKind(i.Dest, false)
-		return
-	}
+	name := "nil_not"
 	if i.Op == "-" {
-		e.emitOperand(i.Right)
-		e.out.WriteByte(opF64ReinterpretI64)
-		e.out.WriteByte(opF64Neg)
-		e.out.WriteByte(opI64ReinterpretF64)
-		e.out.WriteByte(opLocalSet)
-		writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-		e.loc.setKind(i.Dest, true)
+		name = "nil_neg"
+	} else if i.Op != "!" {
+		e.fail("wasm: unsupported unary operator %q", i.Op)
 		return
 	}
 	e.emitOperand(i.Right)
-	e.out.WriteByte(opI64Eqz)
-	e.out.WriteByte(opI64ExtendI32U)
-	e.out.WriteByte(opLocalSet)
-	writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-	e.loc.setKind(i.Dest, false)
-}
-
-// emitCall renders args and a call (0x10, L7.3).
-func (e *binEmitter) emitCall(i mir.CallInst) {
-	if funcIdx, ok := e.funcIndex[i.Callee]; ok {
-		for _, arg := range i.Args {
-			e.emitOperand(arg)
-		}
-		e.out.WriteByte(opCall)
-		writeVarUint(&e.out, uint64(funcIdx))
-		if i.Dest != nil {
-			e.out.WriteByte(opLocalSet)
-			writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-			e.loc.setKind(i.Dest, false)
-		} else {
-			e.out.WriteByte(opDrop)
-		}
-		return
-	}
-	switch i.Callee {
-	case "puts", "print", "println":
-		if len(i.Args) > 0 {
-			e.emitOperand(i.Args[0])
-		} else {
-			e.out.WriteByte(opI64Const)
-			writeVarInt(&e.out, 0)
-		}
-		e.out.WriteByte(opI32WrapI64)
-		e.out.WriteByte(opCall)
-		writeVarUint(&e.out, 0)
-		if i.Dest != nil {
-			e.out.WriteByte(opI64Const)
-			writeVarInt(&e.out, 0)
-			e.out.WriteByte(opLocalSet)
-			writeVarUint(&e.out, e.loc.binIndex(i.Dest))
-			e.loc.setKind(i.Dest, false)
-		}
-	default:
-		e.fail("wasm: unimplemented builtin %q (experimental backend)", i.Callee)
-	}
+	e.callHost(name)
+	e.localSet(mustSlot(e.loc, i.Dest))
 }
 
 func (e *binEmitter) emitOperand(op mir.Operand) {
@@ -1907,48 +1826,73 @@ func (e *binEmitter) emitOperand(op mir.Operand) {
 	case mir.ConstOperand:
 		e.emitConst(o.Value)
 	case mir.VarOperand:
-		e.out.WriteByte(opLocalGet)
-		writeVarUint(&e.out, uint64(e.loc.index[e.loc.varSlot(o.Name)]))
+		if idx, ok := e.layout.closureID(o.Name); ok {
+			e.i32Const(int64(idx))
+			e.callHost("nil_function")
+			return
+		}
+		if o.Name == "None" && !e.layout.globalSet[o.Name] {
+			e.callHost("nil_none")
+			return
+		}
+		slot := e.loc.varSlot(o.Name)
+		if _, ok := e.loc.index[slot]; !ok {
+			e.i64Const(0)
+			return
+		}
+		e.localGet(slot)
+		if e.loc.boxed[slot] {
+			e.callHost("nil_cell_get")
+		}
 	case mir.TempOperand:
-		e.out.WriteByte(opLocalGet)
-		writeVarUint(&e.out, e.loc.binIndex(op))
+		name := fmt.Sprintf("t_%d", o.ID)
+		if _, ok := e.loc.index[name]; !ok {
+			e.i64Const(0)
+			return
+		}
+		e.localGet(name)
 	default:
-		e.out.WriteByte(opI64Const)
-		writeVarInt(&e.out, 0)
+		e.i64Const(0)
 	}
 }
 
 func (e *binEmitter) emitConst(value interface{}) {
 	switch v := value.(type) {
 	case int64:
-		e.out.WriteByte(opI64Const)
-		writeVarInt(&e.out, v)
+		if word, ok := inlineInt(v); ok {
+			e.i64Const(word)
+		} else {
+			e.i64Const(v)
+			e.callHost("nil_int")
+		}
 	case int:
-		e.out.WriteByte(opI64Const)
-		writeVarInt(&e.out, int64(v))
+		if word, ok := inlineInt(int64(v)); ok {
+			e.i64Const(word)
+		} else {
+			e.i64Const(int64(v))
+			e.callHost("nil_int")
+		}
 	case float64:
 		e.out.WriteByte(opF64Const)
 		var scratch [8]byte
 		binary.LittleEndian.PutUint64(scratch[:], math.Float64bits(v))
 		e.out.Write(scratch[:])
-		e.out.WriteByte(opI64ReinterpretF64)
+		e.callHost("nil_float")
 	case bool:
-		e.out.WriteByte(opI64Const)
 		if v {
-			writeVarInt(&e.out, 1)
+			e.i64Const(tagTrue)
 		} else {
-			writeVarInt(&e.out, 0)
+			e.i64Const(tagFalse)
 		}
 	case string:
-		e.out.WriteByte(opI32Const)
-		writeVarUint(&e.out, uint64(e.strings.intern(v)))
-		e.out.WriteByte(opI64ExtendI32U)
+		off := e.layout.strings.intern(v)
+		e.i32Const(int64(off))
+		e.i32Const(int64(len(v)))
+		e.callHost("nil_string")
 	case nil:
-		e.out.WriteByte(opI64Const)
-		writeVarInt(&e.out, 0)
+		e.i64Const(tagNil)
 	default:
-		e.out.WriteByte(opI64Const)
-		writeVarInt(&e.out, 0)
+		e.i64Const(tagNil)
 	}
 }
 

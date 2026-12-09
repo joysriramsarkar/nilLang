@@ -4,28 +4,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/joysriramsarkar/nilLang/compiler/frontend"
 	"github.com/joysriramsarkar/nilLang/compiler/hir"
-	"github.com/joysriramsarkar/nilLang/compiler/lexer"
 	"github.com/joysriramsarkar/nilLang/compiler/mir"
-	"github.com/joysriramsarkar/nilLang/compiler/parser"
 )
 
-// lowerSource runs a Nilang source all the way to MIR, the WASM backend's
-// input, failing the test on any frontend error.
+// lowerSource runs a Nilang source through the same gate and lowering pass the
+// CLI uses, then to MIR — the WASM backend's input.
 func lowerSource(t *testing.T, input string) *mir.Program {
 	t.Helper()
-	l := lexer.New(input)
-	p := parser.New(l)
-	prog := p.ParseProgram()
-	if len(p.Errors()) > 0 {
-		t.Fatalf("Parse errors: %v", p.Errors())
+	res := frontend.Check(input, frontend.Options{})
+	if !res.OK {
+		t.Fatalf("frontend rejected the program: %s", res.ErrSummary())
 	}
-
-	lowerer := hir.NewLowerer()
-	hProg := lowerer.LowerProgram(prog)
-
-	mirLowerer := mir.NewLowerer()
-	return mirLowerer.LowerHIR(hProg)
+	hProg := hir.NewLowerer().LowerProgram(res.Lowered)
+	opt := hir.NewOptimizer().Optimize(hProg)
+	return mir.NewLowerer().LowerHIR(opt)
 }
 
 func compileSource(t *testing.T, input string) *WasmModule {
@@ -44,24 +38,7 @@ func TestWasmCompilation(t *testing.T) {
 	let c = a + b;
 	return c;
 	`
-	l := lexer.New(input)
-	p := parser.New(l)
-	prog := p.ParseProgram()
-	if len(p.Errors()) > 0 {
-		t.Fatalf("Parse errors: %v", p.Errors())
-	}
-
-	lowerer := hir.NewLowerer()
-	hProg := lowerer.LowerProgram(prog)
-
-	mirLowerer := mir.NewLowerer()
-	mirProg := mirLowerer.LowerHIR(hProg)
-
-	wasmCompiler := NewCompiler()
-	module, err := wasmCompiler.Compile(mirProg)
-	if err != nil {
-		t.Fatalf("Failed to compile to WASM: %v", err)
-	}
+	module := compileSource(t, input)
 
 	if module.WAT == "" {
 		t.Errorf("Expected non-empty WAT output")
@@ -89,13 +66,13 @@ while (i < 5) {
 }
 return s;
 `)
-	for _, want := range []string{"loop", "block", "br_if", "br "} {
+	for _, want := range []string{"(loop $dispatch", "(block $exit", "i64.eq", "br $dispatch"} {
 		if !strings.Contains(mod.WAT, want) {
 			t.Errorf("WAT should contain %q:\n%s", want, mod.WAT)
 		}
 	}
-	if !containsOpcode(mod.Binary, opLoop) || !containsOpcode(mod.Binary, opBrIf) || !containsOpcode(mod.Binary, opBr) {
-		t.Error("binary should encode loop (0x03), br_if (0x0d) and br (0x0c)")
+	if !containsOpcode(mod.Binary, opLoop) || !containsOpcode(mod.Binary, opBr) || !containsOpcode(mod.Binary, opI64Eq) {
+		t.Error("binary should encode the dispatch loop and its edges")
 	}
 }
 
@@ -111,7 +88,7 @@ if (x > 5) {
 }
 return x;
 `)
-	for _, want := range []string{"\n    if\n", "\n    else\n", "\n    end\n"} {
+	for _, want := range []string{"if\n", "else\n", "end\n", "br $dispatch"} {
 		if !strings.Contains(mod.WAT, want) {
 			t.Errorf("WAT should contain %q:\n%s", want, mod.WAT)
 		}
@@ -159,7 +136,18 @@ return r;
 // TestWasmUnknownBuiltinErrors pins the safety rule that an unimplemented
 // builtin fails compilation instead of emitting a stub zero.
 func TestWasmUnknownBuiltinErrors(t *testing.T) {
-	prog := lowerSource(t, "frobnicate(42);")
+	prog := &mir.Program{
+		Main: &mir.Function{
+			Name: "main",
+			Blocks: []*mir.BasicBlock{{
+				ID: "entry",
+				Instructions: []mir.Instruction{
+					mir.CallInst{Callee: "frobnicate", Args: []mir.Operand{mir.ConstOperand{Value: int64(42)}}},
+				},
+				Terminator: mir.ReturnTerminator{Value: mir.ConstOperand{Value: int64(0)}},
+			}},
+		},
+	}
 	if _, err := NewCompiler().Compile(prog); err == nil {
 		t.Fatal("Compile: unknown builtin must return an error, got nil")
 	} else if !strings.Contains(err.Error(), "frobnicate") {
@@ -173,16 +161,17 @@ func TestWasmUnknownBuiltinErrors(t *testing.T) {
 	}
 }
 
-// TestWasmAggregateErrors pins that list/hash aggregates fail compilation
-// instead of silently taking zero (no linear-memory ABI yet).
-func TestWasmAggregateErrors(t *testing.T) {
-	for _, src := range []string{
-		"let xs = [1, 2, 3]; return xs;",
-		"let h = {\"a\": 1}; return h;",
-	} {
-		if _, err := NewCompiler().Compile(lowerSource(t, src)); err == nil {
-			t.Errorf("Compile(%q): aggregate must return an error, got nil", src)
+// TestWasmAggregates pins that list and hash literals lower to the host's
+// array and map constructors rather than being refused.
+func TestWasmAggregates(t *testing.T) {
+	mod := compileSource(t, `let xs = [1, 2, 3]; let h = {"a": 1}; [xs, h];`)
+	for _, want := range []string{"$__imp_nil_array_new", "$__imp_nil_array_push", "$__imp_nil_map_new", "$__imp_nil_map_set"} {
+		if !strings.Contains(mod.WAT, want) {
+			t.Errorf("WAT should contain %q:\n%s", want, mod.WAT)
 		}
+	}
+	if !containsOpcode(mod.Binary, opCall) {
+		t.Error("binary should encode the runtime calls")
 	}
 }
 
@@ -269,7 +258,7 @@ while (i < 5) {
 return s;
 `)
 	ids := wasmSectionIDs(t, mod.Binary)
-	want := []byte{1, 2, 3, 5, 7, 10}
+	want := []byte{1, 2, 3, 5, 6, 7, 10}
 	if len(ids) != len(want) {
 		t.Fatalf("section order = %v, want %v", ids, want)
 	}
@@ -280,9 +269,9 @@ return s;
 	}
 }
 
-// TestWasmNestedLoops guards the region emitter's hardest shape: an inner
-// loop whose exit reaches the outer header must still decompose into two
-// loop/block pairs rather than an if with a stray back edge.
+// TestWasmNestedLoops guards the hardest shape: a nested loop whose edges
+// cross. The dispatch lowering gives the function one loop over block cases,
+// so the property worth pinning is that no edge needs an unreachable fallback.
 func TestWasmNestedLoops(t *testing.T) {
 	mod := compileSource(t, `
 let s = 0;
@@ -297,11 +286,9 @@ while (i < 3) {
 }
 return s;
 `)
-	if count := strings.Count(mod.WAT, "(loop"); count != 2 {
-		t.Errorf("WAT should nest 2 loops, found %d:\n%s", count, mod.WAT)
+	if count := strings.Count(mod.WAT, "(loop $dispatch"); count != 1 {
+		t.Errorf("WAT should contain one dispatch loop, found %d:\n%s", count, mod.WAT)
 	}
-	// Comments may say "unreachable"; an actual unreachable instruction may
-	// not appear: every edge in a reducible nest has a structured target.
 	for _, line := range strings.Split(mod.WAT, "\n") {
 		if strings.TrimSpace(line) == "unreachable" || strings.HasPrefix(strings.TrimSpace(line), "unreachable ") {
 			t.Errorf("WAT should need no unreachable fallback:\n%s", mod.WAT)

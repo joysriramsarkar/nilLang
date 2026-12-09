@@ -179,8 +179,9 @@ func GenerateBrowserHarness(appName string, wasmFilename string) string {
           NilRuntime.log("WASM module instantiated successfully!");
           if (results.instance.exports.main) {
             var res = results.instance.exports.main();
-            NilRuntime.log("Execution result: " + res);
-            setStatus("Ran OK: " + res);
+            var rendered = NilRuntime.inspect(res);
+            NilRuntime.log("Execution result: " + rendered);
+            setStatus("Ran OK: " + rendered);
           } else {
             setStatus("Module has no main export");
           }

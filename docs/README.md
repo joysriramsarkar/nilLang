@@ -20,6 +20,11 @@ Welcome to the technical documentation repository for **NilLang**, the **Alap Fr
   - Multi-tiered type system (Primitives, ADTs, Generics, Unions, Capabilities, and Effects).
   - Execution models: Tree-Walking Interpreter, High-Level IR (HIR), Mid-Level IR (MIR / CFG), WebAssembly, and Stack VM Bytecode.
 
+- **[WebAssembly Host ABI](spec/WASM.md)**:
+  - The tagged value word, host heap and import contract.
+  - Exports, closure dispatch and builtin surface.
+  - Conformance evidence (259 of 259 non-error corpus programs) and known limits.
+
 ---
 
 ## 🛠️ CLI Quick Reference
