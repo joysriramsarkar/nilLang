@@ -314,6 +314,15 @@ func (vm *VM) ensureGlobalsMu() *sync.Mutex {
 	return vm.globalsMu
 }
 
+// SetCancellationScope attaches a caller-owned cancellation tree to the main
+// VM. The run loop then polls it every 256 instructions, so a host can impose a
+// wall-clock or parent-scope bound on a program it did not write. This is the
+// same poll the VM already performs for task bodies.
+func (vm *VM) SetCancellationScope(scope *concurrency.Task) {
+	vm.taskScope = scope
+	vm.cancellable = scope != nil
+}
+
 // TaskChildScopes returns a copy of the scopes OpTask has spawned so far,
 // in spawn order. It exists for the debugger and for tests.
 func (vm *VM) TaskChildScopes() []*concurrency.Task {

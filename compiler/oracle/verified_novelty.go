@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/joysriramsarkar/nilLang/compiler/capability"
 	"github.com/joysriramsarkar/nilLang/compiler/evaluator"
@@ -16,7 +17,14 @@ import (
 	"github.com/joysriramsarkar/nilLang/compiler/typecheck"
 	"github.com/joysriramsarkar/nilLang/compiler/vm"
 	pkgcompiler "github.com/joysriramsarkar/nilLang/pkg/compiler"
+	"github.com/joysriramsarkar/nilLang/runtime/concurrency"
 )
+
+// verificationTimeout bounds one proposal's test execution. Both engines poll
+// their cancellation scope, so this stops a runaway loop or recursion between
+// instructions; it cannot interrupt a blocking host builtin, which is why those
+// capabilities are refused at stage 5.
+var verificationTimeout = 30 * time.Second
 
 type NoveltyProposal struct {
 	Name         string   `json:"name"`
@@ -245,6 +253,18 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 		env.Set(name, builtin)
 	}
 
+	// One cancellation scope bounds this proposal's run. Both engines poll it,
+	// so a runaway loop stops between iterations instead of holding the
+	// verifier until a human notices.
+	scope := concurrency.NewTaskScope(nil)
+	env.SetScope(scope)
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(verificationTimeout, func() {
+		timedOut.Store(true)
+		scope.Cancel()
+	})
+	defer timer.Stop()
+
 	// Count assertions that actually ran. Counting `assert(` tokens only
 	// answers whether one was written; an uncalled helper function contains
 	// the token but never evaluates it, and that must not certify anything.
@@ -263,6 +283,9 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 
 	result := evaluator.Eval(prog, env)
 	if result != nil && result.Type() == object.ERROR_OBJ {
+		if timedOut.Load() {
+			return false, fmt.Sprintf("Test suite exceeded the %s verification timeout", verificationTimeout)
+		}
 		return false, fmt.Sprintf("Test suite failed: %s", result.Inspect())
 	}
 
@@ -277,7 +300,12 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 	if err != nil {
 		return false, fmt.Sprintf("canonical MIR backend rejected the test program: %v", err)
 	}
-	if err := vm.New(bytecode).Run(); err != nil {
+	machine := vm.New(bytecode)
+	machine.SetCancellationScope(scope)
+	if err := machine.Run(); err != nil {
+		if timedOut.Load() {
+			return false, fmt.Sprintf("Test suite exceeded the %s verification timeout on the canonical VM", verificationTimeout)
+		}
 		return false, fmt.Sprintf("canonical VM disagrees with the evaluator on the test suite: %v", err)
 	}
 

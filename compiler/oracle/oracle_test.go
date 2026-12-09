@@ -3,6 +3,7 @@ package oracle
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCompilerOracleSymbols(t *testing.T) {
@@ -151,6 +152,24 @@ func TestVerifiedNoveltyRequiresExecutedAssertions(t *testing.T) {
 	}
 	if !strings.Contains(stageMessage(report, 4), "none executed") {
 		t.Fatalf("expected an executed-assertion refusal, got %q", stageMessage(report, 4))
+	}
+}
+
+func TestVerifiedNoveltyTimesOutRunawaySuite(t *testing.T) {
+	previous := verificationTimeout
+	verificationTimeout = 50 * time.Millisecond
+	defer func() { verificationTimeout = previous }()
+
+	report := verifiedFinalState(t, &NoveltyProposal{
+		Name:       "runaway",
+		SourceCode: `fn spin() { let i = 0; while (true) { i = i + 1; } }`,
+		Tests:      `spin(); assert(true);`,
+	})
+	if report.FinalState == StateVerified {
+		t.Fatal("a non-terminating suite was certified")
+	}
+	if !strings.Contains(stageMessage(report, 4), "timeout") {
+		t.Fatalf("expected a timeout refusal, got %q", stageMessage(report, 4))
 	}
 }
 
