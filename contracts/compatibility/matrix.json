@@ -77,7 +77,7 @@
       "description": "Ahead-of-time native compilation.",
       "status": "experimental",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "tests/conformance/threeengines_test.go", "limitations": "The three-engine corpus covers scope handling and the collection helpers reverse/sort/indexOf/hasKey/keys/values/get/unwrapOr/isSome. Loops, match, enums, traits, modules and several builtins still skip." },
+        "language_core":         { "status": "partial",      "evidence": "tests/conformance/threeengines_test.go", "limitations": "The three-engine corpus covers scope handling and the collection helpers reverse/sort/indexOf/hasKey/keys/values/get/unwrapOr/isSome. Optionals lower to nil, so a present nil and an absent value are indistinguishable on this path. Loops, match, enums, traits, modules and several builtins still skip." },
         "ffi":                   { "status": "partial",      "evidence": "pkg/config/ffi_test.go", "limitations": "Library flag resolution is covered; linking on every supported target is not proven." },
         "gpu_real_submit":       { "status": "unsupported",  "limitations": "The GPU path is a simulation." },
         "reproducibility":       { "status": "partial",      "limitations": "Byte-identical output is proven for bundles built from the VM path." }
