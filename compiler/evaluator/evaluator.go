@@ -196,6 +196,42 @@ func checkBuiltinCall(fn *object.Builtin, env *object.Environment) object.Object
 	return nil
 }
 
+// chargeStep advances the evaluation's step budget, if one is installed.
+//
+// One AST node is one step. The count is not an instruction count (the VM uses
+// that), but it has the same property that matters for an untrusted program:
+// every loop iteration and every call body passes through at least one node, so
+// the budget cannot be evaded by a construct that never yields.
+func chargeStep(env *object.Environment) object.Object {
+	if env == nil {
+		return nil
+	}
+	budget := env.BudgetValue()
+	if budget == nil || !budget.Step() {
+		return nil
+	}
+	return runtimeError(object.CategoryResourceLimit,
+		"execution step budget exceeded (%d steps)", budget.StepLimit())
+}
+
+// chargeMemory accounts an allocation against the evaluation's memory budget.
+func chargeMemory(env *object.Environment, bytes uint64) object.Object {
+	if env == nil {
+		return nil
+	}
+	budget := env.BudgetValue()
+	if budget == nil || !budget.AccountMemory(bytes) {
+		return nil
+	}
+	return runtimeError(object.CategoryResourceLimit,
+		"execution memory budget exceeded (%d bytes)", budget.MemoryLimit())
+}
+
+// objectStride is the accounted cost of one slice or map entry. It is an
+// approximate lower bound, not sizeof: the point is a deterministic ceiling on
+// growth, not an allocator report.
+const objectStride = 8
+
 // checkCancellation turns a cancelled task scope into a runtime error.
 //
 // The evaluator cannot interrupt Go code asynchronously, but it can stop
@@ -278,6 +314,9 @@ func Eval(node ast.Node, env *object.Environment) object.Object {
 }
 
 func evalNode(node ast.Node, env *object.Environment) object.Object {
+	if exceeded := chargeStep(env); exceeded != nil {
+		return exceeded
+	}
 	// A visibility marker changes what leaves the module, not what the
 	// declaration does when the module runs, so the wrapper is transparent here.
 	if wrapped, ok := node.(*ast.ExportStatement); ok && wrapped.Decl != nil {
@@ -479,7 +518,7 @@ func evalNode(node ast.Node, env *object.Environment) object.Object {
 		if isError(right) {
 			return right
 		}
-		return evalInfixExpression(node.Operator, left, right)
+		return evalInfixExpression(node.Operator, left, right, env)
 	case *ast.IfExpression:
 		return evalIfExpression(node, env)
 	case *ast.Identifier:
@@ -567,6 +606,9 @@ func evalNode(node ast.Node, env *object.Environment) object.Object {
 		elements := evalExpressions(node.Elements, env)
 		if len(elements) == 1 && isError(elements[0]) {
 			return elements[0]
+		}
+		if exceeded := chargeMemory(env, uint64(len(elements))*objectStride); exceeded != nil {
+			return exceeded
 		}
 		return &object.Array{Elements: elements}
 	case *ast.IndexExpression:
@@ -723,6 +765,9 @@ func evalStringTemplate(st *ast.StringTemplate, env *object.Environment) object.
 			sb.WriteString(part.Literal)
 		}
 	}
+	if exceeded := chargeMemory(env, uint64(sb.Len())); exceeded != nil {
+		return exceeded
+	}
 	return &object.String{Value: sb.String()}
 }
 
@@ -801,17 +846,21 @@ func evalObjectsEqual(left, right object.Object) bool {
 	}
 }
 
-func evalInfixExpression(operator string, left, right object.Object) object.Object {
+func evalInfixExpression(operator string, left, right object.Object, env *object.Environment) object.Object {
 	switch {
 	case left.Type() == object.INTEGER_OBJ && right.Type() == object.INTEGER_OBJ:
 		return evalIntegerInfixExpression(operator, left, right)
 	case isNumericObj(left) && isNumericObj(right):
 		return evalFloatInfixExpression(operator, left, right)
 	case left.Type() == object.STRING_OBJ && right.Type() == object.STRING_OBJ:
-		return evalStringInfixExpression(operator, left, right)
+		return evalStringInfixExpression(operator, left, right, env)
 	case left.Type() == object.STRING_OBJ || right.Type() == object.STRING_OBJ:
 		if operator == "+" {
-			return &object.String{Value: left.Inspect() + right.Inspect()}
+			joined := left.Inspect() + right.Inspect()
+			if exceeded := chargeMemory(env, uint64(len(joined))); exceeded != nil {
+				return exceeded
+			}
+			return &object.String{Value: joined}
 		}
 		if operator == "==" {
 			return nativeBoolToBooleanObject(left.Inspect() == right.Inspect())
@@ -923,13 +972,17 @@ func evalFloatInfixExpression(operator string, left, right object.Object) object
 	}
 }
 
-func evalStringInfixExpression(operator string, left, right object.Object) object.Object {
+func evalStringInfixExpression(operator string, left, right object.Object, env *object.Environment) object.Object {
 	leftVal := left.(*object.String).Value
 	rightVal := right.(*object.String).Value
 
 	switch operator {
 	case "+":
-		return &object.String{Value: leftVal + rightVal}
+		joined := leftVal + rightVal
+		if exceeded := chargeMemory(env, uint64(len(joined))); exceeded != nil {
+			return exceeded
+		}
+		return &object.String{Value: joined}
 	case "==":
 		return nativeBoolToBooleanObject(leftVal == rightVal)
 	case "!=":
@@ -1254,7 +1307,14 @@ func evalArrayIndexExpression(array, index object.Object) object.Object {
 }
 
 func evalHashLiteral(node *ast.HashLiteral, env *object.Environment) object.Object {
-	pairs := object.NewHash(node.EntryCount())
+	entries := node.EntryCount()
+	if entries == 0 {
+		entries = len(node.Pairs)
+	}
+	if exceeded := chargeMemory(env, uint64(entries)*objectStride); exceeded != nil {
+		return exceeded
+	}
+	pairs := object.NewHash(entries)
 
 	// Evaluate in source order. SEMANTICS.md §1 requires left-to-right lexical
 	// evaluation, and when a key expression has side effects that order is

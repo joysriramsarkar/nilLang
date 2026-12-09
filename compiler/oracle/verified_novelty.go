@@ -26,6 +26,14 @@ import (
 // capabilities are refused at stage 5.
 var verificationTimeout = 30 * time.Second
 
+// Per-proposal execution budget, shared by the evaluator and the VM. A step is
+// one AST node in the evaluator and one instruction in the VM; the memory figure
+// is the accounted allocation lower bound described on object.ExecutionBudget.
+var (
+	verificationStepLimit   uint64 = 50_000_000
+	verificationMemoryLimit uint64 = 256 << 20
+)
+
 type NoveltyProposal struct {
 	Name         string   `json:"name"`
 	Author       string   `json:"author"`
@@ -258,6 +266,8 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 	// verifier until a human notices.
 	scope := concurrency.NewTaskScope(nil)
 	env.SetScope(scope)
+	budget := object.NewExecutionBudget(verificationStepLimit, verificationMemoryLimit)
+	env.SetBudget(budget)
 	var timedOut atomic.Bool
 	timer := time.AfterFunc(verificationTimeout, func() {
 		timedOut.Store(true)
@@ -302,6 +312,7 @@ func runTestSuite(prop *NoveltyProposal) (bool, string) {
 	}
 	machine := vm.New(bytecode)
 	machine.SetCancellationScope(scope)
+	machine.SetExecutionBudget(budget)
 	if err := machine.Run(); err != nil {
 		if timedOut.Load() {
 			return false, fmt.Sprintf("Test suite exceeded the %s verification timeout on the canonical VM", verificationTimeout)

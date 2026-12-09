@@ -105,6 +105,7 @@ func TestRuntimeErrorCategorySetIsClosed(t *testing.T) {
 		object.CategoryTypeError,
 		object.CategoryUnknownOperation,
 		object.CategoryUnsupported,
+		object.CategoryResourceLimit,
 	}
 	for _, category := range valid {
 		if !object.IsValidCategory(category) {

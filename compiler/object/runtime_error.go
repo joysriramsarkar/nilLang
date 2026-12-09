@@ -52,6 +52,11 @@ const (
 	// execute, such as a WebAssembly backend meeting a float operation it does
 	// not yet implement.
 	CategoryUnsupported ErrorCategory = "Unsupported"
+
+	// CategoryResourceLimit is an evaluation step or accounted-allocation
+	// budget being exhausted. It is not a language error: the same program can
+	// run without a budget, and an embedder imposes one to stop untrusted code.
+	CategoryResourceLimit ErrorCategory = "ResourceLimit"
 )
 
 // validCategories is the closed set. A constructor refuses to mint an error
@@ -68,6 +73,7 @@ var validCategories = map[ErrorCategory]bool{
 	CategoryTypeError:        true,
 	CategoryUnknownOperation: true,
 	CategoryUnsupported:      true,
+	CategoryResourceLimit:    true,
 }
 
 // IsValidCategory reports whether c is part of the closed set.

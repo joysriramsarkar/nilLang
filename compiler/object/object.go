@@ -730,6 +730,10 @@ type Environment struct {
 	// sandbox instead of mutating global state for the whole process.
 	CapabilityGate func(operation string) error
 
+	// Budget is the per-evaluation step and allocation budget. Nil means
+	// unlimited; enclosed environments and task bodies inherit the pointer.
+	Budget *ExecutionBudget
+
 	// mu guards the store because task bodies run on their own goroutines
 	// while sharing their parent's bindings (L6.2). A task reads its
 	// parent's variables and assigns through to them; without the lock a
@@ -775,6 +779,21 @@ func (e *Environment) CapabilityGateValue() func(operation string) error {
 	return nil
 }
 
+// SetBudget installs an execution budget for this evaluation chain.
+func (e *Environment) SetBudget(budget *ExecutionBudget) {
+	e.Budget = budget
+}
+
+// BudgetValue returns the budget carried by this chain, if any.
+func (e *Environment) BudgetValue() *ExecutionBudget {
+	for cur := e; cur != nil; cur = cur.outer {
+		if cur.Budget != nil {
+			return cur.Budget
+		}
+	}
+	return nil
+}
+
 func NewEnvironment() *Environment {
 	s := make(map[string]Object)
 	return &Environment{store: s, constants: make(map[string]bool), outer: nil}
@@ -797,6 +816,7 @@ func NewEnclosedEnvironment(outer *Environment) *Environment {
 		// not of a single frame: a function body, loop body or task spawned
 		// from this chain must see the same grant set.
 		env.CapabilityGate = outer.CapabilityGateValue()
+		env.Budget = outer.BudgetValue()
 	}
 	return env
 }

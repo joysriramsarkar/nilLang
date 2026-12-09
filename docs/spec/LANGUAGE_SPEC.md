@@ -611,9 +611,13 @@ request only core, stdout/stderr, clock, random, crypto and async. Process,
 filesystem, network, database, device, camera, location, clipboard, environment
 and UI capabilities are refused: there is no OS sandbox around the evaluator,
 so granting them would be a claim the verifier cannot enforce. Test execution is
-bounded by a 30-second cancellation deadline that both engines poll; this stops
-runaway loops and recursion, but it cannot interrupt a blocking host call or
-bound memory. Do not run untrusted proposals in a privileged process on the
+bounded by three independent limits: a 30-second cancellation deadline, a
+50-million step/instruction budget, and a 256 MiB accounted-allocation budget.
+The step and memory counters are shared by the evaluator and the VM, so a
+proposal cannot spend the whole allowance on one engine and start over on the
+other. The memory figure is an accounted lower bound for literals and
+concatenation, not a measurement of Go's heap, and a blocking host call cannot be
+interrupted. Do not run untrusted proposals in a privileged process on the
 strength of this pipeline.
 
 ---

@@ -191,6 +191,7 @@ Beyond the table above, the closed set also includes:
 | `TypeError` | An operation applied to a value of the wrong type |
 | `UnknownOperation` | A native operation with no implementation |
 | `Unsupported` | A valid construct the current backend cannot execute |
+| `ResourceLimit` | An embedder-installed step, instruction or accounted-memory budget was exhausted |
 
 `object.IsValidCategory` reports membership. The set is closed so that a
 consumer can switch exhaustively over it; a typo should fail loudly rather than

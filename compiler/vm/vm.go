@@ -85,6 +85,10 @@ type VM struct {
 	// per 256 instructions keeps the steady-state cost to a counter bump.
 	cancelCounter uint64
 
+	// budget bounds total instructions when an embedder installs one. Nil
+	// means unlimited, which is the ordinary execution path.
+	budget *object.ExecutionBudget
+
 	// allocCounter spaces root-set refreshes the same way: rebuilding the
 	// set on every allocation would rescan the globals on every allocation.
 	allocCounter uint64
@@ -321,6 +325,13 @@ func (vm *VM) ensureGlobalsMu() *sync.Mutex {
 func (vm *VM) SetCancellationScope(scope *concurrency.Task) {
 	vm.taskScope = scope
 	vm.cancellable = scope != nil
+}
+
+// SetExecutionBudget bounds how many instructions this VM may execute. The
+// counter is shared, so the same budget can be used for a sequence of runs (for
+// example the evaluator and the VM in a verifier). Nil removes the bound.
+func (vm *VM) SetExecutionBudget(budget *object.ExecutionBudget) {
+	vm.budget = budget
 }
 
 // TaskChildScopes returns a copy of the scopes OpTask has spawned so far,
@@ -577,6 +588,10 @@ func (vm *VM) Run() (err error) {
 	var op code.Opcode
 
 	for vm.framesIndex > 0 && vm.currentFrame().ip < len(vm.currentFrame().Instructions())-1 {
+		if vm.budget != nil && vm.budget.Step() {
+			return vmError(object.CategoryResourceLimit,
+				"instruction budget exceeded (%d instructions)", vm.budget.StepLimit())
+		}
 		if vm.cancellable {
 			vm.cancelCounter++
 			if vm.cancelCounter&0xFF == 0 && vm.taskScope != nil {
