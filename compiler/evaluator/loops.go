@@ -123,6 +123,9 @@ func runFor(fs *ast.ForStatement, items []loopItem, env *object.Environment) obj
 	var result object.Object = NULL
 
 	for _, item := range items {
+		if cancelled := checkCancellation(env); cancelled != nil {
+			return cancelled
+		}
 		iterationEnv := object.NewEnclosedEnvironment(env)
 		if fs.Key != nil {
 			iterationEnv.Set(fs.Key.Value, item.Key)
@@ -164,6 +167,9 @@ func runRange(fs *ast.ForStatement, start, end int64, inclusive bool, env *objec
 	}
 
 	for value := start; ; {
+		if cancelled := checkCancellation(env); cancelled != nil {
+			return cancelled
+		}
 		if (!descending && (value > end || (!inclusive && value == end))) ||
 			(descending && (value < end || (!inclusive && value == end))) {
 			break

@@ -196,6 +196,24 @@ func checkBuiltinCall(fn *object.Builtin, env *object.Environment) object.Object
 	return nil
 }
 
+// checkCancellation turns a cancelled task scope into a runtime error.
+//
+// The evaluator cannot interrupt Go code asynchronously, but it can stop
+// between loop iterations and function calls. Without this an evaluator task
+// stuck in a loop that never yields ignored Cancel() entirely, while the VM
+// already checked its scope every 256 instructions — the two engines disagreed
+// about whether cancellation does anything.
+func checkCancellation(env *object.Environment) object.Object {
+	if env == nil {
+		return nil
+	}
+	scope, ok := env.ScopeValue().(*concurrency.Task)
+	if !ok || scope == nil || scope.Err() == nil {
+		return nil
+	}
+	return runtimeError(object.CategoryTaskCancelled, "task cancelled")
+}
+
 // taskFaultError converts a task body's failure into the future's error.
 //
 // Every failure inside a task — a returned error object, a Go error, a
@@ -658,6 +676,9 @@ func evalWhileStatement(ws *ast.WhileStatement, env *object.Environment) object.
 	var result object.Object = NULL
 
 	for {
+		if cancelled := checkCancellation(env); cancelled != nil {
+			return cancelled
+		}
 		condition := Eval(ws.Condition, env)
 		if isError(condition) {
 			return condition
@@ -1131,6 +1152,9 @@ func evalExpressions(exps []ast.Expression, env *object.Environment) []object.Ob
 func applyFunction(fn object.Object, args []object.Object, env *object.Environment) object.Object {
 	if fn == nil {
 		return newError("attempted to call an invalid expression")
+	}
+	if cancelled := checkCancellation(env); cancelled != nil {
+		return cancelled
 	}
 	switch fn := fn.(type) {
 	case *object.Function:

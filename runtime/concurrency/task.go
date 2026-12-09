@@ -67,6 +67,13 @@ func NewTaskScope(parent *Task) *Task {
 	return t
 }
 
+// Context returns the cancellation context this task and its descendants share.
+func (t *Task) Context() context.Context { return t.ctx }
+
+// Err reports why the context ended, or nil while it is still live. Evaluators
+// that cannot be interrupted asynchronously poll it between units of work.
+func (t *Task) Err() error { return t.ctx.Err() }
+
 // Spawn executes a computation in a goroutine managed by this task scope
 func (t *Task) Spawn(action func(ctx context.Context) (object.Object, error)) *Task {
 	return t.SpawnWithScope(action, nil)
