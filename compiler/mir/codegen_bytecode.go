@@ -67,9 +67,11 @@ type BytecodeEmitter struct {
 	// position of the instruction being emitted.
 	lines         map[string][]int
 	columns       map[string][]int
+	spans         map[string][]Span
 	positions     []object.SourcePos
 	currentLine   int
 	currentColumn int
+	currentSpan   Span
 
 	// nextLabel numbers the forward-jump destinations a select needs.
 	nextLabel int
@@ -124,6 +126,7 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 	}
 	e.lines = prog.Lines
 	e.columns = prog.Columns
+	e.spans = prog.Spans
 
 	// Predeclare top-level bindings before emitting functions. A function body
 	// may read a global that main stores; functions are emitted first, so without
@@ -171,6 +174,7 @@ func (e *BytecodeEmitter) EmitProgram(prog *Program) (*compiler.Bytecode, error)
 			functionIndex: e.functionIndex,
 			lines:         e.lines,
 			columns:       e.columns,
+			spans:         e.spans,
 		}
 		for _, param := range fn.Params {
 			subEmitter.symbolTable.Define(param)
@@ -249,6 +253,14 @@ func (e *BytecodeEmitter) columnAt(blockID string, index int) int {
 	return columns[index]
 }
 
+func (e *BytecodeEmitter) spanAt(blockID string, index int) Span {
+	spans, ok := e.spans[blockID]
+	if !ok || index < 0 || index >= len(spans) {
+		return Span{}
+	}
+	return spans[index]
+}
+
 // collectGlobalNames maps each global slot index to the name written for it.
 //
 // It reads the symbol table rather than being recorded during emission, because a
@@ -278,6 +290,7 @@ func (e *BytecodeEmitter) emitBlocks(blocks []*BasicBlock) error {
 		for index, inst := range block.Instructions {
 			e.currentLine = e.lineAt(block.ID, index)
 			e.currentColumn = e.columnAt(block.ID, index)
+			e.currentSpan = e.spanAt(block.ID, index)
 			if err := e.emitInstruction(inst); err != nil {
 				return err
 			}
@@ -312,10 +325,16 @@ func (e *BytecodeEmitter) emitOp(op code.Opcode, operands ...int) int {
 	pos := len(e.instructions)
 	e.instructions = append(e.instructions, ins...)
 	if e.currentLine > 0 {
+		span := e.currentSpan
+		if span.StartLine <= 0 {
+			span = Span{StartLine: e.currentLine, StartColumn: e.currentColumn}
+		}
 		e.positions = append(e.positions, object.SourcePos{
-			Offset: pos,
-			Line:   e.currentLine,
-			Column: e.currentColumn,
+			Offset:    pos,
+			Line:      span.StartLine,
+			Column:    span.StartColumn,
+			EndLine:   span.EndLine,
+			EndColumn: span.EndColumn,
 		})
 	}
 	return pos

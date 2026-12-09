@@ -4,8 +4,13 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/joysriramsarkar/nilLang/compiler/ast"
 	"github.com/joysriramsarkar/nilLang/compiler/types"
 )
+
+// Span is the parser's source extent, re-exported so later stages do not have
+// to import the AST package just to name a position.
+type Span = ast.Span
 
 type Node interface {
 	String() string
@@ -30,12 +35,13 @@ type Program struct {
 	// be carried from the parsed tree into bytecode debug positions.
 	Lines map[Statement]int
 
-	// Columns is the matching column table. It is statement-level, not an
-	// expression span: HIR instructions do not carry their own tokens, and a
-	// breakpoint inside an expression still resolves to its statement's first
-	// token. Carrying the column makes that resolution point where the
-	// developer wrote the statement rather than at column zero.
+	// Columns is the matching column table. It is statement-level.
 	Columns map[Statement]int
+
+	// Spans records the source extent of each expression, carried from the
+	// parser so a backend can attribute an instruction to the expression rather
+	// than only to its enclosing statement.
+	Spans map[Expression]ast.Span
 }
 
 func (p *Program) String() string {

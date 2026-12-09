@@ -59,12 +59,14 @@ func Program(program *ast.Program) (*ast.Program, error) {
 	l := &lowerer{
 		reserved: make(map[string]bool),
 		variants: collectVariants(program),
+		spans:    program.Spans,
+		outSpans: make(map[ast.Expression]ast.Span, len(program.Spans)),
 	}
 	statements, err := l.statements(program.Statements)
 	if err != nil {
 		return nil, err
 	}
-	return &ast.Program{Statements: statements}, nil
+	return &ast.Program{Statements: statements, Spans: l.outSpans}, nil
 }
 
 // lowerer carries state across one lowering run.
@@ -94,6 +96,13 @@ type lowerer struct {
 
 	// impls indexes the program's trait implementations by type and method.
 	impls map[string]map[string]*ast.TraitMethod
+
+	// spans is the parser's expression extent table, and outSpans is the same
+	// table keyed by the lowered nodes. Lowering constructs new nodes for most
+	// expressions, so copying the span is the only way an expression position
+	// survives this pass.
+	spans    map[ast.Expression]ast.Span
+	outSpans map[ast.Expression]ast.Span
 }
 
 // isVariant reports whether name is an enum variant of the given arity.
@@ -321,6 +330,19 @@ func (l *lowerer) block(node *ast.BlockStatement) (*ast.BlockStatement, error) {
 // accepting it would produce a program whose meaning silently depends on where
 // it appeared.
 func (l *lowerer) expression(expr ast.Expression) (ast.Expression, error) {
+	if expr == nil {
+		return nil, nil
+	}
+	lowered, err := l.expressionInner(expr)
+	if err == nil && lowered != nil {
+		if span, ok := l.spans[expr]; ok && span.StartLine > 0 {
+			l.outSpans[lowered] = span
+		}
+	}
+	return lowered, err
+}
+
+func (l *lowerer) expressionInner(expr ast.Expression) (ast.Expression, error) {
 	if rangeExpr, ok := expr.(*ast.RangeExpression); ok {
 		return nil, &Error{Line: rangeExpr.Token.Line, Msg: "a range expression is only valid in a `for` loop header"}
 	}

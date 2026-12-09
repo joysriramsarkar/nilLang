@@ -112,6 +112,14 @@ typedef struct NilOptional {
   int has_value;
 } NilOptional;
 
+/* A result: Ok(value) or Err(value). One payload field, because only one side
+ * is meaningful at a time; is_ok selects which. */
+typedef struct NilResult {
+  NilObject header;
+  NilValue value;
+  int is_ok;
+} NilResult;
+
 /* A list: the header, then its elements. */
 typedef struct NilArray {
   NilObject header;
@@ -203,6 +211,7 @@ typedef struct NilBuilder {
 #define NIL_OBJ_INTBOX 5
 #define NIL_OBJ_FLOATBOX 6
 #define NIL_OBJ_OPTIONAL 7
+#define NIL_OBJ_RESULT 8
 
 /* ── Exit codes ───────────────────────────────────────────────────────── */
 
@@ -340,7 +349,17 @@ NilValue nil_values(NilValue map);
 NilValue nil_some(NilValue value);
 NilValue nil_none(void);
 NilValue nil_is_some(NilValue value);
+NilValue nil_is_none(NilValue value);
 NilValue nil_unwrap_or(NilValue value, NilValue fallback);
+NilValue nil_unwrap(NilValue value);
+NilValue nil_ok(NilValue value);
+NilValue nil_err(NilValue value);
+NilValue nil_is_ok(NilValue value);
+NilValue nil_is_err(NilValue value);
+NilValue nil_err_value(NilValue value);
+NilValue nil_len(NilValue value);
+NilValue nil_push(NilValue list, NilValue value);
+NilValue nil_unreachable(NilValue message);
 
 /* `get(container, key)` is the checked read: a missing key or an out-of-range
  * position is `None`, and a present value is `Some(value)` even when the value

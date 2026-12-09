@@ -122,8 +122,10 @@ func (l *Lowerer) lowerClosureBody(fn *Function, params []string, body *hir.Bloc
 	prevScopes := l.scopes
 	prevFree := l.free
 	prevStatement := l.lastStatement
+	prevInMain := l.inMain
 
 	l.currentFn = fn
+	l.inMain = false
 	l.currentBlock = l.newBlock("bb_entry")
 	// A function body is a new lexical scope. Keeping the enclosing scopes on
 	// the stack made an outer local look like a local of this function, so a
@@ -152,4 +154,5 @@ func (l *Lowerer) lowerClosureBody(fn *Function, params []string, body *hir.Bloc
 	l.currentFn = prevFn
 	l.currentBlock = prevBB
 	l.lastStatement = prevStatement
+	l.inMain = prevInMain
 }

@@ -815,10 +815,21 @@ NilValue nil_is_some(NilValue value) {
   return nil_bool_new(value != NIL_TAG_NIL);
 }
 
+NilValue nil_is_none(NilValue value) {
+  if (nil_object_kind(value) == NIL_OBJ_OPTIONAL) {
+    return nil_bool_new(!((NilOptional *)nil_object_header(value))->has_value);
+  }
+  return nil_bool_new(value == NIL_TAG_NIL);
+}
+
 NilValue nil_unwrap_or(NilValue value, NilValue fallback) {
   if (nil_object_kind(value) == NIL_OBJ_OPTIONAL) {
     NilOptional *optional = (NilOptional *)nil_object_header(value);
     return optional->has_value ? optional->value : fallback;
+  }
+  if (nil_object_kind(value) == NIL_OBJ_RESULT) {
+    NilResult *result = (NilResult *)nil_object_header(value);
+    return result->is_ok ? result->value : fallback;
   }
   return value == NIL_TAG_NIL ? fallback : value;
 }
@@ -881,7 +892,7 @@ static int sort_kind(NilArray *array) {
     return 0;
   }
   NilValue first = array->data[0];
-  int kind;
+  int kind = 0;
   if (nil_is_string(first)) {
     kind = 3;
   } else if (nil_is_float(first)) {
@@ -990,4 +1001,127 @@ NilValue nil_sort(NilValue value) {
   }
   nil_gc_unpin_all();
   return result;
+}
+
+/* ── Results and scalar helpers ───────────────────────────────────────── */
+
+static NilValue result_new(NilValue value, int is_ok) {
+  NilResult *result = (NilResult *)nil_object_new(NIL_OBJ_RESULT, sizeof(NilResult));
+  if (result == NULL) {
+    return NIL_TAG_NIL;
+  }
+  result->value = value;
+  result->is_ok = is_ok;
+  return nil_object_pointer(result);
+}
+
+NilValue nil_ok(NilValue value) {
+  nil_gc_pin(value);
+  NilValue result = result_new(value, 1);
+  nil_gc_unpin_all();
+  return result;
+}
+
+NilValue nil_err(NilValue value) {
+  nil_gc_pin(value);
+  NilValue result = result_new(value, 0);
+  nil_gc_unpin_all();
+  return result;
+}
+
+NilValue nil_is_ok(NilValue value) {
+  if (nil_object_kind(value) != NIL_OBJ_RESULT) {
+    return nil_bool_new(0);
+  }
+  return nil_bool_new(((NilResult *)nil_object_header(value))->is_ok);
+}
+
+NilValue nil_is_err(NilValue value) {
+  if (nil_object_kind(value) != NIL_OBJ_RESULT) {
+    return nil_bool_new(0);
+  }
+  return nil_bool_new(!((NilResult *)nil_object_header(value))->is_ok);
+}
+
+NilValue nil_err_value(NilValue value) {
+  if (nil_object_kind(value) != NIL_OBJ_RESULT) {
+    return NIL_TAG_NIL;
+  }
+  NilResult *result = (NilResult *)nil_object_header(value);
+  return result->is_ok ? NIL_TAG_NIL : result->value;
+}
+
+NilValue nil_unwrap(NilValue value) {
+  switch (nil_object_kind(value)) {
+  case NIL_OBJ_OPTIONAL: {
+    NilOptional *optional = (NilOptional *)nil_object_header(value);
+    if (optional->has_value) {
+      return optional->value;
+    }
+    nil_panic(NIL_ERR_TYPE, "unwrap failed on None");
+    break;
+  }
+  case NIL_OBJ_RESULT: {
+    NilResult *result = (NilResult *)nil_object_header(value);
+    if (result->is_ok) {
+      return result->value;
+    }
+    nil_panic(NIL_ERR_TYPE, "unwrap failed on Err");
+    break;
+  }
+  default:
+    nil_panic(NIL_ERR_TYPE, "unwrap expects an optional or result");
+  }
+  return NIL_TAG_NIL;
+}
+
+NilValue nil_len(NilValue value) {
+  switch (nil_object_kind(value)) {
+  case NIL_OBJ_STRING:
+    return nil_int_new(nil_string_len(value));
+  case NIL_OBJ_ARRAY:
+    return nil_int_new(nil_array_len(value));
+  case NIL_OBJ_MAP:
+    return nil_int_new(nil_map_len(value));
+  default:
+    nil_panic(NIL_ERR_TYPE, "len expects a string, list or map");
+  }
+  return nil_int_new(0);
+}
+
+/* nil_push returns a new list with one more element, matching the language's
+ * copy-on-push rule rather than mutating the receiver. */
+NilValue nil_push(NilValue value, NilValue element) {
+  NilArray *array = array_of(value);
+  if (array == NULL) {
+    nil_panic(NIL_ERR_TYPE, "cannot push to a value that is not a list");
+  }
+  size_t length = array->header.length;
+  NilValue result = nil_array_new((int64_t)(length + 1));
+  NilArray *out = array_of(result);
+  if (out == NULL) {
+    return NIL_TAG_NIL;
+  }
+  nil_gc_pin(value);
+  nil_gc_pin(result);
+  nil_gc_pin(element);
+  if (length > 0) {
+    memcpy(out->data, array->data, length * sizeof(NilValue));
+  }
+  out->data[length] = element;
+  nil_gc_unpin_all();
+  return result;
+}
+
+NilValue nil_unreachable(NilValue message) {
+  if (message != NIL_TAG_NIL) {
+    nil_gc_pin(message);
+    NilValue text = nil_to_str(message);
+    NilString *string = (NilString *)nil_object_header(text);
+    char buffer[512];
+    snprintf(buffer, sizeof(buffer), "%s", string->data);
+    nil_panic(NIL_ERR_INTERNAL, buffer);
+  }
+  nil_panic(NIL_ERR_INTERNAL, "reached code that was expected to be unreachable");
+  return NIL_TAG_NIL;
 }

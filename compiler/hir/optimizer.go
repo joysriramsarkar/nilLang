@@ -1,7 +1,12 @@
 package hir
 
+import "github.com/joysriramsarkar/nilLang/compiler/ast"
+
 // Optimizer optimizes HIR trees via constant folding and dead code elimination
-type Optimizer struct{}
+type Optimizer struct {
+	spans    map[Expression]ast.Span
+	optSpans map[Expression]ast.Span
+}
 
 func NewOptimizer() *Optimizer {
 	return &Optimizer{}
@@ -12,7 +17,10 @@ func (o *Optimizer) Optimize(p *Program) *Program {
 		Statements: []Statement{},
 		Lines:      make(map[Statement]int),
 		Columns:    make(map[Statement]int),
+		Spans:      make(map[Expression]ast.Span),
 	}
+	o.spans = p.Spans
+	o.optSpans = optProg.Spans
 	for _, s := range p.Statements {
 		optStmt := o.optimizeStatement(s)
 		if optStmt != nil {
@@ -107,6 +115,19 @@ func (o *Optimizer) optimizeBlock(b *BlockStmt) *BlockStmt {
 }
 
 func (o *Optimizer) optimizeExpression(expr Expression) Expression {
+	if expr == nil {
+		return nil
+	}
+	optimized := o.optimizeExpressionInner(expr)
+	if optimized != nil {
+		if span, ok := o.spans[expr]; ok && span.StartLine > 0 && o.optSpans != nil {
+			o.optSpans[optimized] = span
+		}
+	}
+	return optimized
+}
+
+func (o *Optimizer) optimizeExpressionInner(expr Expression) Expression {
 	if expr == nil {
 		return nil
 	}

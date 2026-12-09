@@ -18,6 +18,11 @@ type Lowerer struct {
 	// columns is the matching statement-start column table.
 	columns map[Statement]int
 
+	// astSpans is the parser's expression extent table, and spans is the copied
+	// table keyed by the lowered expression.
+	astSpans map[ast.Expression]ast.Span
+	spans    map[Expression]ast.Span
+
 	// exported records the visibility each declaration was written with.
 	exported map[string]ast.Visibility
 
@@ -94,9 +99,12 @@ func (l *Lowerer) LowerProgram(prog *ast.Program) *Program {
 		Statements: []Statement{},
 		Lines:      make(map[Statement]int),
 		Columns:    make(map[Statement]int),
+		Spans:      make(map[Expression]ast.Span),
 	}
 	l.lines = hp.Lines
 	l.columns = hp.Columns
+	l.spans = hp.Spans
+	l.astSpans = prog.Spans
 	for _, s := range prog.Statements {
 		if app, ok := s.(*ast.AppStatement); ok {
 			if app.Body != nil {
@@ -131,6 +139,38 @@ func (l *Lowerer) lowerStatement(stmt ast.Statement) Statement {
 		}
 	}
 	return lowered
+}
+
+// spanOfExpression builds a fallback start position for a lowered expression
+// the parser did not record, for example a node synthesized by a lowering pass.
+func spanOfExpression(expr ast.Expression) ast.Span {
+	if expr == nil {
+		return ast.Span{}
+	}
+	v := reflect.ValueOf(expr)
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return ast.Span{}
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return ast.Span{}
+	}
+	tok := v.FieldByName("Token")
+	if !tok.IsValid() || tok.Kind() != reflect.Struct {
+		return ast.Span{}
+	}
+	line := tok.FieldByName("Line")
+	column := tok.FieldByName("Column")
+	if !line.IsValid() || !line.CanInt() {
+		return ast.Span{}
+	}
+	startLine, startColumn := int(line.Int()), 0
+	if column.IsValid() && column.CanInt() {
+		startColumn = int(column.Int())
+	}
+	return ast.Span{StartLine: startLine, StartColumn: startColumn, EndLine: startLine, EndColumn: startColumn}
 }
 
 // astStatementLine reads the line a statement's token carries.
@@ -490,7 +530,23 @@ func (l *Lowerer) lowerExpression(expr ast.Expression) Expression {
 	if expr == nil {
 		return nil
 	}
+	lowered := l.lowerExpressionInner(expr)
+	if lowered == nil {
+		return nil
+	}
+	span, ok := l.astSpans[expr]
+	if !ok {
+		span = spanOfExpression(expr)
+	}
+	if l.spans != nil && span.StartLine > 0 {
+		l.spans[lowered] = span
+	}
+	return lowered
+}
 
+// lowerExpressionInner is the type switch; the wrapper attaches the parser's
+// span to whatever node the switch produced.
+func (l *Lowerer) lowerExpressionInner(expr ast.Expression) Expression {
 	switch e := expr.(type) {
 	case *ast.IntegerLiteral:
 		return &IntLit{Val: e.Value}

@@ -56,6 +56,16 @@ type Lowerer struct {
 	currentLine   int
 	columns       map[hir.Statement]int
 	currentColumn int
+
+	// spans is the HIR expression extent table, and currentSpan is the position
+	// instructions are attributed to while it is non-zero.
+	spans              map[hir.Expression]hir.Span
+	currentSpan        hir.Span
+	lastExpressionSpan hir.Span
+
+	// inMain is true while lowering the program's top level. bind uses it to
+	// record which names are module globals rather than frame locals.
+	inMain bool
 }
 
 type mirLoop struct {
@@ -126,6 +136,9 @@ func (l *Lowerer) functionAlias(expr hir.Expression) (string, bool) {
 // other declaration — including same-scope redeclaration, which reuses one
 // binding exactly like the direct compiler — keeps its spelling.
 func (l *Lowerer) declare(name string) string {
+	if l.inMain && len(l.scopes) == 1 && l.currentProg != nil {
+		l.recordGlobal(name)
+	}
 	for i := len(l.scopes) - 2; i >= 0; i-- {
 		if _, ok := l.scopes[i][name]; ok {
 			v := fmt.Sprintf("%s$%d", name, l.versionCounter)
@@ -142,6 +155,16 @@ func (l *Lowerer) declare(name string) string {
 // scope without versioning: parameters are the ABI, not shadowing.
 func (l *Lowerer) bind(name string) {
 	l.scopes[len(l.scopes)-1][name] = name
+}
+
+// recordGlobal lists a top-level binding exactly once.
+func (l *Lowerer) recordGlobal(name string) {
+	for _, existing := range l.currentProg.Globals {
+		if existing == name {
+			return
+		}
+	}
+	l.currentProg.Globals = append(l.currentProg.Globals, name)
 }
 
 func (l *Lowerer) newBlock(name string) *BasicBlock {
@@ -163,6 +186,11 @@ func (l *Lowerer) emit(inst Instruction) {
 		if l.currentProg != nil {
 			l.currentProg.Lines[l.currentBlock.ID] = append(l.currentProg.Lines[l.currentBlock.ID], l.currentLine)
 			l.currentProg.Columns[l.currentBlock.ID] = append(l.currentProg.Columns[l.currentBlock.ID], l.currentColumn)
+			span := l.currentSpan
+			if span.StartLine <= 0 {
+				span = Span{StartLine: l.currentLine, StartColumn: l.currentColumn, EndLine: l.currentLine, EndColumn: l.currentColumn}
+			}
+			l.currentProg.Spans[l.currentBlock.ID] = append(l.currentProg.Spans[l.currentBlock.ID], span)
 		}
 	}
 }
@@ -178,6 +206,7 @@ func (l *Lowerer) LowerHIR(p *hir.Program) *Program {
 	l.currentProg = prog
 	l.lines = p.Lines
 	l.columns = p.Columns
+	l.spans = p.Spans
 
 	// The root scope: top-level declarations bind here, and every nested
 	// scope resolves through it.
@@ -190,6 +219,7 @@ func (l *Lowerer) LowerHIR(p *hir.Program) *Program {
 	}
 	l.currentFn = mainFn
 	l.currentBlock = l.newBlock("bb_entry")
+	l.inMain = true
 
 	var programValue Operand
 
@@ -229,6 +259,7 @@ func (l *Lowerer) LowerHIR(p *hir.Program) *Program {
 	}
 
 	prog.Main = mainFn
+	l.inMain = false
 	return prog
 }
 
@@ -278,6 +309,7 @@ func NewProgram() *Program {
 		Types:      make(map[string]*TypeDef),
 		Lines:      make(map[string][]int),
 		Columns:    make(map[string][]int),
+		Spans:      make(map[string][]Span),
 	}
 }
 
@@ -307,6 +339,12 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 		if column, ok := l.columns[stmt]; ok && column > 0 {
 			l.currentColumn = column
 		}
+	}
+	l.currentSpan = hir.Span{
+		StartLine:   l.currentLine,
+		StartColumn: l.currentColumn,
+		EndLine:     l.currentLine,
+		EndColumn:   l.currentColumn,
 	}
 	if l.currentBlock != nil && l.currentBlock.Terminator != nil {
 		// A statement after `break`, `continue` or `return` is unreachable.
@@ -370,6 +408,19 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 
 	case *hir.LetStmt:
 		valOp := l.lowerExpression(s.Value)
+		// A constant is rendered lazily by the bytecode emitter. Materialising
+		// it here is what gives the load the expression's extent rather than the
+		// enclosing `let`'s: the emitter writes the position when it sees the
+		// instruction, and by the time StoreVar runs the wrapper has restored
+		// the statement span.
+		if _, isConstant := valOp.(ConstOperand); isConstant {
+			tmp := l.newTemp()
+			previous := l.currentSpan
+			l.currentSpan = l.lastExpressionSpan
+			l.emit(AssignInst{Dest: tmp, Src: valOp})
+			l.currentSpan = previous
+			valOp = tmp
+		}
 		declared := l.declare(s.Name)
 		l.emit(StoreVarInst{Name: declared, Src: valOp, Local: l.localScope()})
 		if fnName, ok := l.functionAlias(s.Value); ok {
@@ -437,7 +488,8 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 			}
 		}
 		l.popScope()
-		if l.lastStatement != nil {
+		thenWrote := l.lastStatement != nil
+		if thenWrote {
 			l.emit(AssignInst{Dest: mergeValue, Src: l.lastStatement})
 		}
 		thenReaches := l.currentBlock.Terminator == nil
@@ -455,7 +507,8 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 			}
 		}
 		l.popScope()
-		if l.lastStatement != nil {
+		elseWrote := l.lastStatement != nil
+		if elseWrote {
 			l.emit(AssignInst{Dest: mergeValue, Src: l.lastStatement})
 		}
 		elseReaches := l.currentBlock.Terminator == nil
@@ -479,7 +532,13 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 		// value — there is no execution that reaches past it — so reporting one is
 		// claiming something the program cannot produce.
 		reachesMerge := thenReaches || elseReaches
-		if reachesMerge {
+		// Both reaching arms must have written the same merge temp. If only
+		// one did, the value on the other path is nil, not a stale read of a
+		// temp defined in the arm that did. A nested statement-if exposed this:
+		// its arms both jumped to the merge without producing a value, yet the
+		// outer lowering read the inner merge temp as if one existed.
+		bothWrite := (!thenReaches || thenWrote) && (!elseReaches || elseWrote)
+		if reachesMerge && bothWrite {
 			l.lastStatement = mergeValue
 		} else {
 			l.lastStatement = nil
@@ -608,10 +667,12 @@ func (l *Lowerer) lowerComponentFunction(name string, parameters []string, body 
 	// keeps `fn f() { g(); }` from making the enclosing program's answer be
 	// whatever `g` produced.
 	outerStatement := l.lastStatement
+	outerInMain := l.inMain
 
 	function := &Function{Name: name, Params: append([]string(nil), parameters...), Blocks: []*BasicBlock{}}
 	l.currentFn = function
 	l.currentBlock = l.newBlock("bb_" + name)
+	l.inMain = false
 	// Parameters bind raw in the function's own frame; body lets that shadow
 	// them (or outer names) version from there.
 	l.pushScope()
@@ -648,6 +709,7 @@ func (l *Lowerer) lowerComponentFunction(name string, parameters []string, body 
 	l.currentBlock = outerBlock
 	l.lastStatement = outerStatement
 	l.scopes = l.scopes[:outerDepth]
+	l.inMain = outerInMain
 	return name
 }
 
@@ -684,7 +746,17 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 	if expr == nil {
 		return ConstOperand{Value: nil}
 	}
+	previous := l.currentSpan
+	if span, ok := l.spans[expr]; ok && span.StartLine > 0 {
+		l.currentSpan = span
+	}
+	result := l.lowerExpressionInner(expr)
+	l.lastExpressionSpan = l.currentSpan
+	l.currentSpan = previous
+	return result
+}
 
+func (l *Lowerer) lowerExpressionInner(expr hir.Expression) Operand {
 	switch e := expr.(type) {
 	case *hir.IntLit:
 		return ConstOperand{Value: e.Val}
@@ -915,9 +987,11 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		prevFn := l.currentFn
 		prevBB := l.currentBlock
 		prevScopes := l.scopes
+		prevInMain := l.inMain
 
 		l.currentFn = fn
 		l.currentBlock = l.newBlock("bb_entry")
+		l.inMain = false
 		// See lowerClosureBody: a function body must not see the enclosing
 		// function's locals as if they were its own.
 		l.scopes = nil
@@ -951,6 +1025,7 @@ func (l *Lowerer) lowerExpression(expr hir.Expression) Operand {
 		l.currentBlock = prevBB
 		l.lastStatement = outerStatement
 		l.scopes = prevScopes
+		l.inMain = prevInMain
 
 		return VarOperand{Name: fnName}
 

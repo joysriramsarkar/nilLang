@@ -57,8 +57,9 @@ type (
 )
 
 type Parser struct {
-	l      *lexer.Lexer
-	errors []string
+	l       *lexer.Lexer
+	errors  []string
+	program *ast.Program
 
 	// diagnostics carries the structured, coded form of every parse failure.
 	// It is the preferred machine-readable output; errors is the legacy string
@@ -341,8 +342,9 @@ func (p *Parser) registerInfix(tokenType token.TokenType, fn infixParseFn) {
 }
 
 func (p *Parser) ParseProgram() *ast.Program {
-	program := &ast.Program{}
+	program := &ast.Program{Spans: make(map[ast.Expression]ast.Span)}
 	program.Statements = []ast.Statement{}
+	p.program = program
 
 	for !p.curTokenIs(token.EOF) {
 		stmt := p.parseStatement()
@@ -1120,6 +1122,7 @@ func (p *Parser) parseExpression(precedence int) ast.Expression {
 	for !p.peekTokenIs(token.SEMICOLON) && precedence < p.peekPrecedence() {
 		infix := p.infixParseFns[p.peekToken.Type]
 		if infix == nil {
+			p.recordSpan(leftExp)
 			return leftExp
 		}
 
@@ -1128,7 +1131,87 @@ func (p *Parser) parseExpression(precedence int) ast.Expression {
 		leftExp = infix(leftExp)
 	}
 
+	p.recordSpan(leftExp)
 	return leftExp
+}
+
+// recordSpan stores the source extent of one expression. The end is the token
+// the parser stopped on; the literal's length makes the end column exclusive.
+// A later lowering pass that synthesizes nodes leaves them out of the table, and
+// they fall back to the enclosing statement's line and column.
+func (p *Parser) recordSpan(expr ast.Expression) {
+	if expr == nil || p.program == nil {
+		return
+	}
+	startLine, startColumn, ok := p.expressionStart(expr)
+	if !ok || startLine <= 0 {
+		return
+	}
+	end := p.curToken
+	if end.Line <= 0 {
+		end.Line, end.Column = startLine, startColumn
+	}
+	endColumn := end.Column + len([]rune(end.Literal))
+	if endColumn <= end.Column {
+		endColumn = end.Column + 1
+	}
+	p.program.Spans[expr] = ast.Span{
+		StartLine:   startLine,
+		StartColumn: startColumn,
+		EndLine:     end.Line,
+		EndColumn:   endColumn,
+	}
+}
+
+// expressionStart finds the first token of an expression. An infix node's own
+// token is its operator and a call's is its open paren, so taking the node token
+// would place `1 + 2` at the `+`. The leftmost child is the real start.
+func (p *Parser) expressionStart(expr ast.Expression) (int, int, bool) {
+	var child ast.Expression
+	switch e := expr.(type) {
+	case *ast.InfixExpression:
+		child = e.Left
+	case *ast.CallExpression:
+		child = e.Function
+	case *ast.IndexExpression:
+		child = e.Left
+	case *ast.DotExpression:
+		child = e.Left
+	}
+	if child != nil {
+		if span, ok := p.program.Spans[child]; ok && span.StartLine > 0 {
+			return span.StartLine, span.StartColumn, true
+		}
+		if tok, ok := expressionToken(child); ok && tok.Line > 0 {
+			return tok.Line, tok.Column, true
+		}
+	}
+	tok, ok := expressionToken(expr)
+	if !ok {
+		return 0, 0, false
+	}
+	return tok.Line, tok.Column, true
+}
+
+// expressionToken reads the Token field every AST expression carries. Reflection
+// keeps this working for a new expression kind without a second type switch.
+func expressionToken(expr ast.Expression) (token.Token, bool) {
+	v := reflect.ValueOf(expr)
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return token.Token{}, false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return token.Token{}, false
+	}
+	field := v.FieldByName("Token")
+	if !field.IsValid() || field.Type() != reflect.TypeOf(token.Token{}) {
+		return token.Token{}, false
+	}
+	tok, ok := field.Interface().(token.Token)
+	return tok, ok
 }
 
 func (p *Parser) noPrefixParseFnError(t token.TokenType) {

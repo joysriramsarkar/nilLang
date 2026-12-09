@@ -20,6 +20,15 @@ import (
 // Native imports are left in place; the MIR backend has no binding for the
 // host-side module tables, so auto mode still falls back to the AST compiler for
 // them.
+// ExpandModules is inlineFileModules for a caller outside this package.
+//
+// The AOT path used to hand the frontend's tree straight to HIR, so a file
+// import survived as an ImportStatement that the LLVM emitter could not resolve.
+// Expanding first gives every backend the same inlined program the VM path sees.
+func ExpandModules(program *ast.Program, sourceDir string) (*ast.Program, error) {
+	return inlineFileModules(program, sourceDir)
+}
+
 func inlineFileModules(program *ast.Program, sourceDir string) (*ast.Program, error) {
 	visited := make(map[string]bool)
 	exports := make(map[string][]string)
@@ -30,7 +39,13 @@ func inlineProgram(program *ast.Program, sourceDir string, visited map[string]bo
 	if program == nil {
 		return nil, nil
 	}
-	out := &ast.Program{Statements: make([]ast.Statement, 0, len(program.Statements))}
+	out := &ast.Program{
+		Statements: make([]ast.Statement, 0, len(program.Statements)),
+		Spans:      make(map[ast.Expression]ast.Span, len(program.Spans)),
+	}
+	for expr, span := range program.Spans {
+		out.Spans[expr] = span
+	}
 
 	for _, stmt := range program.Statements {
 		imp, ok := stmt.(*ast.ImportStatement)
@@ -84,6 +99,9 @@ func inlineProgram(program *ast.Program, sourceDir string, visited map[string]bo
 			return nil, err
 		}
 		out.Statements = append(out.Statements, inlined.Statements...)
+		for expr, span := range inlined.Spans {
+			out.Spans[expr] = span
+		}
 
 		if imp.Alias != nil && len(names) > 0 {
 			out.Statements = append(out.Statements, aliasHash(imp, names))

@@ -334,6 +334,14 @@ static void mark_object(NilObject *object) {
     break;
   }
 
+  case NIL_OBJ_RESULT: {
+    NilResult *result = (NilResult *)object;
+    if (is_object_pointer(result->value)) {
+      mark_object(nil_object_header(result->value));
+    }
+    break;
+  }
+
   case NIL_OBJ_INTBOX:
   case NIL_OBJ_FLOATBOX:
   default:

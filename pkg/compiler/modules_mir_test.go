@@ -47,6 +47,30 @@ func TestMIRInlinesFileModuleAlias(t *testing.T) {
 	}
 }
 
+// TestExpandModulesFeedsAOT pins the entry point the ahead-of-time builder
+// uses. Without it the frontend tree still contained an ImportStatement and the
+// LLVM emitter refused the call to the imported function.
+func TestExpandModulesFeedsAOT(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lib.nil"), []byte(`export fn add(a, b) { return a + b; }`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	program := parseForMIR(t, `import { add } from "./lib.nil"; let result = add(2, 3);`)
+	expanded, err := ExpandModules(program, dir)
+	if err != nil {
+		t.Fatalf("ExpandModules: %v", err)
+	}
+	for _, stmt := range expanded.Statements {
+		if _, stillImported := stmt.(*ast.ImportStatement); stillImported {
+			t.Fatal("an import survived expansion, so the AOT emitter cannot resolve the call")
+		}
+	}
+	if len(expanded.Spans) == 0 {
+		t.Fatal("module expansion dropped every expression span")
+	}
+}
+
 func TestMIRRejectsCircularFileModules(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.nil"), []byte(`import "./b.nil" as B; let a = fn() { return B.b; };`), 0o644); err != nil {

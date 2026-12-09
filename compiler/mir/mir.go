@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/joysriramsarkar/nilLang/compiler/hir"
 	"github.com/joysriramsarkar/nilLang/compiler/types"
 )
 
@@ -464,6 +465,9 @@ func (e *EntityDef) String() string {
 	return b.String()
 }
 
+// Span is a source extent with an exclusive end column.
+type Span = hir.Span
+
 type Program struct {
 	Functions  map[string]*Function
 	Entities   map[string]*EntityDef
@@ -475,9 +479,18 @@ type Program struct {
 	// no token.
 	Lines map[string][]int
 
-	// Columns is the matching per-instruction column table. It is the
-	// statement's starting column, not an expression span.
+	// Columns is the matching per-instruction column table.
 	Columns map[string][]int
+
+	// Spans is the per-instruction source extent. It is filled from HIR's
+	// expression spans where available and from the statement's line/column
+	// otherwise.
+	Spans map[string][]Span
+
+	// Globals lists the top-level bindings. A backend that gives every local
+	// an alloca needs to know which names outlive a frame, so a function that
+	// writes one writes the module-level slot rather than creating a local.
+	Globals []string
 
 	// Unsupported names constructs the lowerer met but cannot represent. It is
 	// not a diagnostic yet — MIR has no diagnostic channel — but a backend that

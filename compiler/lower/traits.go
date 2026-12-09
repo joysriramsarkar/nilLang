@@ -66,6 +66,8 @@ func ProgramWithMethods(program *ast.Program, resolutions map[ast.Expression]str
 		resolutions: resolutions,
 		impls:       impls,
 		loopDepth:   0,
+		spans:       program.Spans,
+		outSpans:    make(map[ast.Expression]ast.Span, len(program.Spans)),
 	}
 
 	stmts := make([]ast.Statement, 0, len(program.Statements))
@@ -98,7 +100,7 @@ func ProgramWithMethods(program *ast.Program, resolutions map[ast.Expression]str
 		}
 	}
 
-	return &ast.Program{Statements: stmts}, nil
+	return &ast.Program{Statements: stmts, Spans: l.outSpans}, nil
 }
 
 // implMethod turns one impl method into a top-level function literal.

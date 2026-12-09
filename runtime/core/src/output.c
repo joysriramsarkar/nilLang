@@ -224,6 +224,16 @@ static size_t render_optional(NilValue value, char *buffer, size_t capacity, siz
   return written;
 }
 
+static size_t render_result(NilValue value, char *buffer, size_t capacity, size_t offset,
+                            int *truncated) {
+  NilResult *result = (NilResult *)nil_object_header(value);
+  const char *prefix = result->is_ok ? "Ok(" : "Err(";
+  size_t written = write_text(prefix, strlen(prefix), buffer, capacity, offset, truncated);
+  written += render_into(result->value, buffer, capacity, offset + written, truncated);
+  written += write_text(")", 1, buffer, capacity, offset + written, truncated);
+  return written;
+}
+
 static size_t render_into(NilValue value, char *buffer, size_t capacity, size_t offset,
                           int *truncated) {
   switch (value & NIL_TAG_MASK) {
@@ -267,6 +277,8 @@ static size_t render_into(NilValue value, char *buffer, size_t capacity, size_t 
       return write_text("<function>", 10, buffer, capacity, offset, truncated);
     case NIL_OBJ_OPTIONAL:
       return render_optional(value, buffer, capacity, offset, truncated);
+    case NIL_OBJ_RESULT:
+      return render_result(value, buffer, capacity, offset, truncated);
     }
     return write_text("<object>", 8, buffer, capacity, offset, truncated);
   }
@@ -401,7 +413,8 @@ static void builder_append_value(NilBuilder *builder, NilValue value) {
     case NIL_OBJ_MAP:
       written = snprintf(scratch, sizeof(scratch), "{...}");
       break;
-    case NIL_OBJ_OPTIONAL: {
+    case NIL_OBJ_OPTIONAL:
+    case NIL_OBJ_RESULT: {
       char text[128];
       int64_t length = nil_render(value, text, (int64_t)sizeof(text));
       builder_append(builder, text, (size_t)length);

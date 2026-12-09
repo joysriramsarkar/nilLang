@@ -45,28 +45,12 @@ func hostAssembler(t *testing.T) (toolchain.Tool, bool) {
 // next", and the answer is a list of MIR instructions the emitter has no lowering
 // for — which is also exactly what the emitter reports when it refuses.
 var knownUnsupported = map[string]string{
-	"for":        "the emitter has no lowering for a MIR loop",
-	"while":      "the emitter has no lowering for a MIR loop",
-	"loop":       "the emitter has no lowering for a MIR loop",
-	"match":      "the emitter has no lowering for a match arm",
-	"enum":       "the emitter has no lowering for an enum value",
-	"trait":      "the emitter has no lowering for an impl method",
-	"impl":       "the emitter has no lowering for an impl method",
-	"?.":         "lowering is not implemented for a safe access",
-	"??":         "lowering is not implemented for a coalesce",
-	"await":      "the emitter has no lowering for an await",
-	"task":       "the emitter has no lowering for a task",
-	"import":     "modules are not yet carried through the MIR pipeline",
-	"export":     "declarations are not yet carried through the MIR pipeline",
-	"component":  "components are not yet carried through the MIR pipeline",
-	"capability": "capabilities are not yet carried through the MIR pipeline",
-	"requires":   "capability requirements are not yet carried through",
-	"unsafe":     "the emitter has no lowering for an unsafe function",
-	"fn(":        "a call to a function with control flow is not lowered yet",
-	"float":      "no float constant lowering yet in the operand path",
-	"println":    "the emitter prints through the runtime but the operand is not lowered",
-	"map_get":    "the emitter has no lowering for a map lookup on a non-aggregate",
-	"len(":       "the builtin lowering for len reaches MIR the emitter cannot handle",
+	"await":     "the emitter has no lowering for an await",
+	"task":      "the emitter has no lowering for a task",
+	"import":    "modules are not yet carried through the MIR pipeline",
+	"export":    "declarations are not yet carried through the MIR pipeline",
+	"component": "components are not yet carried through the MIR pipeline",
+	"fn(":       "a call to a function value has no lowering yet",
 }
 
 // unsupportedReason reports why a source cannot be compiled ahead of time, or "".

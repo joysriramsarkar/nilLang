@@ -69,7 +69,7 @@
         "typed_hir":             { "status": "partial",      "limitations": "Typed HIR is the input; it is not yet the only input." },
         "ssa_cfg_optimizer":     { "status": "partial",      "evidence": "compiler/mir/engines_test.go", "limitations": "Optimized and unoptimized output parity is required but the optimizer is not enabled everywhere, so the requirement is only partially discharged." },
         "bytecode_compilation":  { "status": "stable",       "evidence": "tests/cross_engine_values_test.go" },
-        "source_positions":      { "status": "partial",      "evidence": "pkg/compiler/positions_test.go", "limitations": "Statement-level lines and columns reach the bytecode position table through HIR and MIR. Expression-level spans are not carried yet, so a breakpoint inside an expression resolves to its statement's first token." }
+        "source_positions":      { "status": "partial",      "evidence": "pkg/compiler/positions_test.go", "limitations": "Expression-level start and end columns reach the bytecode position table through the parser's span table, HIR, MIR and the emitter. A node synthesized by a lowering pass (a match arm, a desugared loop) has no parser span and falls back to its statement's position." }
       }
     },
 
@@ -89,7 +89,7 @@
       "description": "Ahead-of-time native compilation.",
       "status": "experimental",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "tests/conformance/threeengines_test.go", "limitations": "The three-engine corpus covers scope handling and the collection helpers reverse/sort/indexOf/hasKey/keys/values/get/unwrapOr/isSome, including a distinct Some(null)/None representation. Loops, match, enums, traits, modules and several builtins still skip." },
+        "language_core":         { "status": "partial",      "evidence": "tests/conformance/threeengines_test.go", "limitations": "213 of 264 corpus programs are compared across all three engines, including loops, match, enums, traits, module inlining, checked indexing, collection helpers, Result/Optional constructors and top-level globals. Closures/function values (CallValue/Closure/BoxLocal/FreeCell lowering) and the reactive builtins still skip." },
         "ffi":                   { "status": "partial",      "evidence": "pkg/config/ffi_test.go", "limitations": "Library flag resolution is covered; linking on every supported target is not proven." },
         "gpu_real_submit":       { "status": "unsupported",  "limitations": "The GPU path is a simulation." },
         "reproducibility":       { "status": "partial",      "limitations": "Byte-identical output is proven for bundles built from the VM path." }
@@ -109,7 +109,7 @@
       "description": "LLVM backend.",
       "status": "experimental",
       "features": {
-        "language_core": { "status": "partial", "limitations": "Not conformance tested against the canonical backends." }
+        "language_core": { "status": "partial", "evidence": "tests/conformance/threeengines_test.go", "limitations": "The LLVM emitter is the AOT backend's code generator and is compared against both Go engines by the three-engine corpus (213/264 programs). Function values/closures and reactive builtins are not lowered yet." }
       }
     }
   },

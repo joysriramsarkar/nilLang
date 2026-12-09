@@ -187,8 +187,12 @@ func (e *Emitter) emitAssign(b *strings.Builder, i mir.AssignInst) error {
 }
 
 func (e *Emitter) emitStoreVar(b *strings.Builder, i mir.StoreVarInst) error {
+	global, isGlobal := e.globalVars[i.Name]
+	if i.Local {
+		isGlobal = false
+	}
 	slot, ok := e.current.slots[i.Name]
-	if !ok {
+	if !isGlobal && !ok {
 		return fmt.Errorf("llvm: storing to %q, which has no slot", i.Name)
 	}
 	value, err := e.operand(i.Src)
@@ -212,16 +216,35 @@ func (e *Emitter) emitStoreVar(b *strings.Builder, i mir.StoreVarInst) error {
 	// looks completely ordinary. A store of a literal works and a store of a
 	// computed value does not, which is the kind of difference that reads as a
 	// compiler bug until you try it both ways.
+	if isGlobal {
+		fmt.Fprintf(b, "  store i64 %s, ptr @%s, align 8\n", value, global)
+		return nil
+	}
 	fmt.Fprintf(b, "  store i64 %s, ptr %%%s, align 8\n", value, slot)
 	return nil
 }
 
 func (e *Emitter) emitLoadVar(b *strings.Builder, i mir.LoadVarInst) error {
+	// `None` is a zero-argument constructor, not a slot. Used as a value —
+	// `[Some(1), None]` — it reaches MIR as a load, and a load of a name with
+	// no slot was the whole reason those while-let cases skipped. A user binding
+	// named None still wins: it is either local or in globalVars.
+	if !i.Local && i.Name == "None" {
+		if _, isGlobal := e.globalVars[i.Name]; !isGlobal {
+			tmp := e.tmp("none")
+			fmt.Fprintf(b, "  %%%s = call i64 @nil_none()\n", tmp)
+			return e.assignTo(b, i.Dest, "%"+tmp)
+		}
+	}
+	tmp := e.tmp("load")
+	if global, isGlobal := e.globalVars[i.Name]; isGlobal && !i.Local {
+		fmt.Fprintf(b, "  %%%s = load i64, ptr @%s, align 8\n", tmp, global)
+		return e.assignTo(b, i.Dest, "%"+tmp)
+	}
 	slot, ok := e.current.slots[i.Name]
 	if !ok {
 		return fmt.Errorf("llvm: loading %q, which has no slot", i.Name)
 	}
-	tmp := e.tmp("load")
 	fmt.Fprintf(b, "  %%%s = load i64, ptr %%%s, align 8\n", tmp, slot)
 	return e.assignTo(b, i.Dest, "%"+tmp)
 }
@@ -504,21 +527,33 @@ func (e *Emitter) emitCall(b *strings.Builder, i mir.CallInst) error {
 // its own function, and a lookup that guessed would silently give it the
 // runtime's instead — in a language where `str` is a perfectly good name.
 var runtimeBuiltins = map[string]string{
-	"first":    "nil_first",
-	"last":     "nil_last",
-	"rest":     "nil_rest",
-	"str":      "nil_to_str",
-	"isNull":   "nil_is_null",
-	"substr":   "nil_substr",
-	"reverse":  "nil_reverse",
-	"sort":     "nil_sort",
-	"indexOf":  "nil_index_of",
-	"hasKey":   "nil_has_key",
-	"keys":     "nil_keys",
-	"values":   "nil_values",
-	"get":      "nil_get",
-	"isSome":   "nil_is_some",
-	"unwrapOr": "nil_unwrap_or",
+	"first":       "nil_first",
+	"last":        "nil_last",
+	"rest":        "nil_rest",
+	"str":         "nil_to_str",
+	"isNull":      "nil_is_null",
+	"substr":      "nil_substr",
+	"reverse":     "nil_reverse",
+	"sort":        "nil_sort",
+	"indexOf":     "nil_index_of",
+	"hasKey":      "nil_has_key",
+	"keys":        "nil_keys",
+	"values":      "nil_values",
+	"get":         "nil_get",
+	"len":         "nil_len",
+	"push":        "nil_push",
+	"Ok":          "nil_ok",
+	"Err":         "nil_err",
+	"Some":        "nil_some",
+	"None":        "nil_none",
+	"isOk":        "nil_is_ok",
+	"isErr":       "nil_is_err",
+	"errValue":    "nil_err_value",
+	"isSome":      "nil_is_some",
+	"isNone":      "nil_is_none",
+	"unwrap":      "nil_unwrap",
+	"unwrapOr":    "nil_unwrap_or",
+	"unreachable": "nil_unreachable",
 }
 
 // isRuntimeSymbol reports whether a callee name is one of the runtime's own.
@@ -570,20 +605,32 @@ func builtinSymbol(name string, arity int) (string, error) {
 // table has no fixed count — `substr` is the only one today, and it is handled
 // above because its two forms are different functions.
 var builtinArity = map[string]int{
-	"first":    1,
-	"last":     1,
-	"rest":     1,
-	"str":      1,
-	"isNull":   1,
-	"reverse":  1,
-	"sort":     1,
-	"indexOf":  2,
-	"hasKey":   2,
-	"keys":     1,
-	"values":   1,
-	"get":      2,
-	"isSome":   1,
-	"unwrapOr": 2,
+	"first":       1,
+	"last":        1,
+	"rest":        1,
+	"str":         1,
+	"isNull":      1,
+	"reverse":     1,
+	"sort":        1,
+	"indexOf":     2,
+	"hasKey":      2,
+	"keys":        1,
+	"values":      1,
+	"get":         2,
+	"len":         1,
+	"push":        2,
+	"Ok":          1,
+	"Err":         1,
+	"Some":        1,
+	"None":        0,
+	"isOk":        1,
+	"isErr":       1,
+	"errValue":    1,
+	"isSome":      1,
+	"isNone":      1,
+	"unwrap":      1,
+	"unwrapOr":    2,
+	"unreachable": 1,
 }
 
 // moduleDefines reports whether this module defines a function under a name.

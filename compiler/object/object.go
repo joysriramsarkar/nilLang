@@ -474,6 +474,11 @@ type SourcePos struct {
 	Offset int `json:"offset"`
 	Line   int `json:"line"`
 	Column int `json:"column"`
+
+	// EndLine/EndColumn are the exclusive end of the expression the instruction
+	// came from. Zero means the producer only recorded a statement position.
+	EndLine   int `json:"end_line,omitempty"`
+	EndColumn int `json:"end_column,omitempty"`
 }
 
 type CompiledFunction struct {

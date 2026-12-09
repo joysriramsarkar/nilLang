@@ -36,6 +36,10 @@ func TestCollectionBuiltins(t *testing.T) {
 	if got, ok := testEval(`indexOf([10, 20], 99);`).(*object.Integer); !ok || got.Value != -1 {
 		t.Fatalf("indexOf missing returned %#v", got)
 	}
+
+	if got, ok := testEval(`len({"a": 1, "b": 2});`).(*object.Integer); !ok || got.Value != 2 {
+		t.Fatalf("len(hash) returned %#v, want 2", got)
+	}
 }
 
 func TestSortRejectsUnsupportedSingleElement(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/joysriramsarkar/nilLang/compiler/mir"
 	"github.com/joysriramsarkar/nilLang/compiler/nilcore"
 	"github.com/joysriramsarkar/nilLang/compiler/toolchain"
+	pkgcompiler "github.com/joysriramsarkar/nilLang/pkg/compiler"
 	"github.com/joysriramsarkar/nilLang/pkg/config"
 )
 
@@ -48,7 +49,10 @@ func buildAOT(projectDir string, outPath string, keepModule bool) string {
 		return ""
 	}
 
-	res := frontend.Check(string(source), frontend.Options{Filename: cfg.Entry})
+	res := frontend.Check(string(source), frontend.Options{
+		Filename:  cfg.Entry,
+		SourceDir: filepath.Dir(entry),
+	})
 	if !res.OK {
 		fmt.Fprintln(os.Stderr, "❌ টাইপ ত্রুটি:")
 		for _, d := range res.Diagnostics {
@@ -57,7 +61,13 @@ func buildAOT(projectDir string, outPath string, keepModule bool) string {
 		return ""
 	}
 
-	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(res.Lowered))
+	expanded, err := pkgcompiler.ExpandModules(res.Lowered, filepath.Dir(entry))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ মডিউল প্রসারিত করা যায়নি: %s\n", err)
+		return ""
+	}
+
+	optimized := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(expanded))
 	mirProg := mir.NewLowerer().LowerHIR(optimized)
 	mir.NewOptimizer().OptimizeProgram(mirProg)
 	if len(mirProg.Unsupported) > 0 {

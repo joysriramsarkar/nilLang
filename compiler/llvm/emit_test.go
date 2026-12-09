@@ -135,9 +135,9 @@ func TestEveryValueIsDefinedBeforeItIsUsed(t *testing.T) {
 // point of lowering replaces that with a sentence naming the construct.
 func TestARefusalNamesTheConstruct(t *testing.T) {
 	cases := map[string]string{
-		`let r = Some(1);`:                "Some",
-		`let r = Ok(1);`:                  "Ok",
-		`let r = [1, 2]; let x = len(r);`: "len",
+		`let s = signal(1);`:        "signal",
+		`let s = reactiveArray(1);`: "reactiveArray",
+		`let s = store(1);`:         "store",
 	}
 
 	for source, construct := range cases {

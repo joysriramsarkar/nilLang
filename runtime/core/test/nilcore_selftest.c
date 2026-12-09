@@ -792,6 +792,24 @@ static void test_collection_helpers(void) {
   check_bool("isSome is true for a value", nil_is_some(nil_int_new(1)), 1);
   check_value("unwrapOr returns the value", nil_unwrap_or(nil_int_new(7), nil_int_new(-1)), 7);
   check_value("unwrapOr returns the fallback for nil", nil_unwrap_or(NIL_TAG_NIL, nil_int_new(-1)), -1);
+
+  NilValue ok = nil_ok(nil_int_new(5));
+  check_bool("isOk on Ok", nil_is_ok(ok), 1);
+  check_bool("isErr on Ok", nil_is_err(ok), 0);
+  check_value("unwrap on Ok", nil_unwrap(ok), 5);
+  NilValue err = nil_err(nil_string_lit("boom", 4));
+  check_bool("isErr on Err", nil_is_err(err), 1);
+  check_text("errValue on Err", nil_err_value(err), "boom");
+  check_value("unwrapOr on Err uses the fallback", nil_unwrap_or(err, nil_int_new(-1)), -1);
+  check_text("a result renders Ok(v)", ok, "Ok(5)");
+
+  check_value("len of a list", nil_len(xs), 3);
+  check_value("len of a map", nil_len(record), 2);
+  check_value("len of a string counts characters", nil_len(nil_string_lit("héllo", 6)), 5);
+
+  NilValue pushed = nil_push(xs, nil_int_new(4));
+  check_value("push appends", nil_array_get(pushed, nil_int_new(3)), 4);
+  check_value("push leaves the original length", nil_len(xs), 3);
 }
 
 int main(void) {

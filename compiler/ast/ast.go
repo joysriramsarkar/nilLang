@@ -25,6 +25,19 @@ type Expression interface {
 
 type Program struct {
 	Statements []Statement
+
+	// Spans records the source extent of each expression the parser built.
+	// End is exclusive. Nodes synthesized by a later lowering pass have no
+	// entry and fall back to the enclosing statement's position.
+	Spans map[Expression]Span
+}
+
+// Span is a source extent: 1-based start, with an exclusive end column.
+type Span struct {
+	StartLine   int
+	StartColumn int
+	EndLine     int
+	EndColumn   int
 }
 
 func (p *Program) TokenLiteral() string {
