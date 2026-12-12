@@ -18,7 +18,7 @@ func Start(in io.Reader, out io.Writer) {
 	env := object.NewEnvironment()
 
 	for {
-		fmt.Printf(NIL_PROMPT)
+		fmt.Fprint(out, NIL_PROMPT)
 		scanned := scanner.Scan()
 		if !scanned {
 			if err := scanner.Err(); err != nil {

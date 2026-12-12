@@ -333,7 +333,7 @@ func SignatureFor(program *mir.Program, fn *mir.Function) (Signature, error) {
 		// FFI and not about the programmer's declaration.
 		if crossing.Struct != nil {
 			return Signature{}, fmt.Errorf(
-				"extern %q returns %s, and a struct cannot cross back yet.\n"+
+				"extern %q returns %s, and a struct cannot cross back yet\n"+
 					"A struct goes *into* C as a pointer to a buffer the caller fills, "+
 					"and that is one direction only. Nothing builds a Nilang struct from "+
 					"C-owned bytes, so answering with a pointer would hand the program a "+

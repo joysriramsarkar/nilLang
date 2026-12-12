@@ -446,7 +446,7 @@ var Builtins = map[string]*object.Builtin{
 	"trim": {
 		Fn: func(args ...object.Object) object.Object {
 			if len(args) == 1 {
-				return &object.String{Value: strings.Trim(args[0].Inspect(), " \t\r\n\xef\xbb\xbf\ufeff")}
+				return &object.String{Value: strings.Trim(args[0].Inspect(), " \t\r\n\ufeff")}
 			}
 			if len(args) == 2 {
 				return &object.String{Value: strings.Trim(args[0].Inspect(), args[1].Inspect())}
