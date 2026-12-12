@@ -258,7 +258,9 @@ while (i < 5) {
 return s;
 `)
 	ids := wasmSectionIDs(t, mod.Binary)
-	want := []byte{1, 2, 3, 5, 6, 7, 10}
+	// Section 11 is present even for a program with no string literals: the
+	// call-depth guard's refusal message is interned into the data segment.
+	want := []byte{1, 2, 3, 5, 6, 7, 10, 11}
 	if len(ids) != len(want) {
 		t.Fatalf("section order = %v, want %v", ids, want)
 	}
@@ -289,11 +291,18 @@ return s;
 	if count := strings.Count(mod.WAT, "(loop $dispatch"); count != 1 {
 		t.Errorf("WAT should contain one dispatch loop, found %d:\n%s", count, mod.WAT)
 	}
+	// The one legitimate unreachable is the guard's, directly after the
+	// nil_panic call that never returns. Any other is the old region
+	// emitter's missing-target fallback this test exists to forbid.
+	previous := ""
 	for _, line := range strings.Split(mod.WAT, "\n") {
-		if strings.TrimSpace(line) == "unreachable" || strings.HasPrefix(strings.TrimSpace(line), "unreachable ") {
+		trimmed := strings.TrimSpace(line)
+		if (trimmed == "unreachable" || strings.HasPrefix(trimmed, "unreachable ")) &&
+			!strings.Contains(previous, "nil_panic") {
 			t.Errorf("WAT should need no unreachable fallback:\n%s", mod.WAT)
 			break
 		}
+		previous = line
 	}
 }
 

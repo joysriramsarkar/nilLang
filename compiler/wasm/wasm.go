@@ -498,6 +498,7 @@ func (c *Compiler) CompileToWAT(prog *mir.Program) (string, error) {
 	for _, name := range layout.globals {
 		fmt.Fprintf(&b, "  (global $%s (mut i64) (i64.const 0))\n", layout.globalWAT[name])
 	}
+	b.WriteString("  (global $__nil_depth (mut i64) (i64.const 0))\n")
 	b.WriteByte('\n')
 
 	for _, name := range layout.userNames {
@@ -617,7 +618,34 @@ func (e *watEmitter) emitCond(op mir.Operand) {
 	e.callHost("nil_truthy")
 }
 
+// emitDepthGuard increments the module call-depth counter and refuses past
+// the shared limit (see layout.go). It runs once per invocation, before the
+// dispatch loop; emitDepthDecrement on return paths balances it.
+func (e *watEmitter) emitDepthGuard() {
+	e.out.WriteString("    global.get $__nil_depth\n")
+	e.out.WriteString("    i64.const 1\n")
+	e.out.WriteString("    i64.add\n")
+	e.out.WriteString("    global.set $__nil_depth\n")
+	e.out.WriteString("    global.get $__nil_depth\n")
+	fmt.Fprintf(&e.out, "    i64.const %d\n", wasmMaxCallDepth)
+	e.out.WriteString("    i64.gt_s\n")
+	e.out.WriteString("    if\n")
+	fmt.Fprintf(&e.out, "    i32.const %d\n", e.layout.depthMsgOff)
+	fmt.Fprintf(&e.out, "    i32.const %d\n", len(depthExceededText))
+	e.out.WriteString("    call $__imp_nil_panic\n")
+	e.out.WriteString("    unreachable\n")
+	e.out.WriteString("    end\n")
+}
+
+func (e *watEmitter) emitDepthDecrement() {
+	e.out.WriteString("    global.get $__nil_depth\n")
+	e.out.WriteString("    i64.const 1\n")
+	e.out.WriteString("    i64.sub\n")
+	e.out.WriteString("    global.set $__nil_depth\n")
+}
+
 func (e *watEmitter) emitBody(fn *mir.Function) {
+	e.emitDepthGuard()
 	pc := e.loc.pc()
 	index := make(map[string]int, len(fn.Blocks))
 	for i, bb := range fn.Blocks {
@@ -639,6 +667,8 @@ func (e *watEmitter) emitBody(fn *mir.Function) {
 	e.out.WriteString("        br $exit\n")
 	e.out.WriteString("      )\n")
 	e.out.WriteString("    )\n")
+	// Falling out of the dispatch loop is a return of the caller's zero.
+	e.emitDepthDecrement()
 }
 
 // emitTerminator writes the edge (or return) that ends one dispatch case.
@@ -654,6 +684,7 @@ func (e *watEmitter) emitTerminator(fn *mir.Function, position int, index map[st
 	}
 	switch term := fn.Blocks[position].Terminator.(type) {
 	case mir.ReturnTerminator:
+		e.emitDepthDecrement()
 		if term.Value != nil {
 			e.emitOperand(term.Value)
 		} else {
@@ -1244,20 +1275,23 @@ func (c *Compiler) CompileToBinary(prog *mir.Program) ([]byte, error) {
 	})
 	buf.Write(memorySec)
 
-	// Global section.
-	if len(layout.globals) > 0 {
-		globalSec := encodeSection(6, func(b *bytes.Buffer) {
-			writeVarUint(b, uint64(len(layout.globals)))
-			for range layout.globals {
-				b.WriteByte(vtI64)
-				b.WriteByte(0x01)
-				b.WriteByte(opI64Const)
-				writeVarInt(b, 0)
-				b.WriteByte(opEnd)
-			}
-		})
-		buf.Write(globalSec)
-	}
+	// Global section: user globals, then the call-depth counter.
+	globalSec := encodeSection(6, func(b *bytes.Buffer) {
+		writeVarUint(b, uint64(len(layout.globals)+1))
+		for range layout.globals {
+			b.WriteByte(vtI64)
+			b.WriteByte(0x01)
+			b.WriteByte(opI64Const)
+			writeVarInt(b, 0)
+			b.WriteByte(opEnd)
+		}
+		b.WriteByte(vtI64)
+		b.WriteByte(0x01)
+		b.WriteByte(opI64Const)
+		writeVarInt(b, 0)
+		b.WriteByte(opEnd)
+	})
+	buf.Write(globalSec)
 
 	// Export section.
 	exportSec := encodeSection(7, func(b *bytes.Buffer) {
@@ -1454,7 +1488,37 @@ func (e *binEmitter) emitCond(op mir.Operand) {
 	e.callHost("nil_truthy")
 }
 
+func (e *binEmitter) emitDepthGuard() {
+	e.out.WriteByte(opGlobalGet)
+	writeVarUint(&e.out, uint64(e.layout.depthGlobal))
+	e.i64Const(1)
+	e.out.WriteByte(opI64Add)
+	e.out.WriteByte(opGlobalSet)
+	writeVarUint(&e.out, uint64(e.layout.depthGlobal))
+	e.out.WriteByte(opGlobalGet)
+	writeVarUint(&e.out, uint64(e.layout.depthGlobal))
+	e.i64Const(wasmMaxCallDepth)
+	e.out.WriteByte(opI64GtS)
+	e.out.WriteByte(opIf)
+	e.out.WriteByte(btEmpty)
+	e.i32Const(int64(e.layout.depthMsgOff))
+	e.i32Const(int64(len(depthExceededText)))
+	e.callHost("nil_panic")
+	e.out.WriteByte(opUnreachable)
+	e.out.WriteByte(opEnd)
+}
+
+func (e *binEmitter) emitDepthDecrement() {
+	e.out.WriteByte(opGlobalGet)
+	writeVarUint(&e.out, uint64(e.layout.depthGlobal))
+	e.i64Const(1)
+	e.out.WriteByte(opI64Sub)
+	e.out.WriteByte(opGlobalSet)
+	writeVarUint(&e.out, uint64(e.layout.depthGlobal))
+}
+
 func (e *binEmitter) emitBody(fn *mir.Function) {
+	e.emitDepthGuard()
 	pc := e.loc.pc()
 	index := make(map[string]int, len(fn.Blocks))
 	for i, bb := range fn.Blocks {
@@ -1480,6 +1544,8 @@ func (e *binEmitter) emitBody(fn *mir.Function) {
 	writeVarUint(&e.out, 1) // $exit
 	e.out.WriteByte(opEnd)
 	e.out.WriteByte(opEnd)
+	// Falling out of the dispatch loop is a return of the caller's zero.
+	e.emitDepthDecrement()
 }
 
 func (e *binEmitter) emitTerminator(fn *mir.Function, position int, index map[string]int, pc string) {
@@ -1494,6 +1560,7 @@ func (e *binEmitter) emitTerminator(fn *mir.Function, position int, index map[st
 	}
 	switch term := fn.Blocks[position].Terminator.(type) {
 	case mir.ReturnTerminator:
+		e.emitDepthDecrement()
 		if term.Value != nil {
 			e.emitOperand(term.Value)
 		} else {

@@ -1,6 +1,6 @@
 # NilLang Canonical Language Specification
 
-**Version:** 1.0.3-draft
+**Version:** 1.0.4-draft
 **Status:** Compatibility Matrix Reference
 **Purpose:** Authoritative cross-implementation compatibility reference
 
@@ -59,6 +59,7 @@ A program may claim portability across the canonical engines when it uses only:
 | Bindings | `let`, assignment, compound assignment |
 | Control flow | `if`/`else if`/`else`, `while` with `break`/`continue`, `for ... in` (array, string, range), ternary `?:` |
 | Data | array and hash literals, indexing `a[i]`, member access and mutation `a.field`, nested mutation `a[i].field = v` |
+| Hash keys | `Int`, `Bool` and `String` only. Construction and indexing refuse any other kind by name (`unusable as hash key`); the checked operations `get`/`hasKey` answer absent instead |
 | Strings | `+` concatenation (including string + number), interpolation `\(expr)` |
 | Operators | arithmetic, comparison, `&&`/`\|\|`/`!`, unary `-` |
 | Builtins | `len`, `push`, `first`, `last`, `rest`, `str`, `print`, `println`, `puts` |
@@ -68,7 +69,7 @@ The reference program for this subset is
 self-contained program (coupon percentages, the `ONURON500` ternary cap, the
 free-shipping threshold). `TestCartEngineAcrossEveryEngine` runs it through the
 evaluator, the VM, AOT/LLVM and WASM and compares the printed output in all
-four. The value corpus (`tests/conformance/`, 268 non-error programs) is the
+four. The value corpus (`tests/conformance/`, 270 non-error programs) is the
 wider gate; the cart program is the realistic-application gate.
 
 A subset runtime earns a construct only by running that program (or the corpus
@@ -76,6 +77,17 @@ subset it claims) with the same output. Until the Rust runtime can execute
 arrays and hashes at all, it cannot run the cart program regardless of `for`
 or the ternary — which is why §16 lists the value model first and the keywords
 second.
+
+Two resource rules are part of the subset, in every canonical engine:
+
+- **Call depth is capped at 1024 frames.** The VM's `MaxFrames`, the
+  evaluator's limit, the AOT emitter's guard and the WASM emitter's guard
+  are the same number, and exceeding it is the `FrameOverflow` error
+  (`call frame depth exceeded`), never a host stack crash. A program that
+  needs deeper recursion must use a loop.
+- **Store keys are strings.** `store_get`/`store_set` refuse a non-string
+  key by name in every engine, as the reactive handle has always required
+  in the Go engines.
 
 ---
 
@@ -356,3 +368,5 @@ See `alap-framework/RELATIONSHIP.md` for details.
 | 1.0.0-draft | 2026-10-12 | Initial canonical specification |
 | 1.0.1-draft | 2026-10-12 | Corrected the alap-framework column to source-verified support; legacy all-✅ column conflated nilLang's internal `pkg/alap` layer with the separate alap-framework repo |
 | 1.0.2-draft | 2026-12-12 | Added the dialect rule and Level-1 portable subset (§1a) with `tests/crossruntime/programs/cart_engine.nil` as the four-engine reference program; re-verified the Rust column against `onuronOS/runtime/nillang` (scalar values, `func` spelling, `if`/`while`/locals/`@Native` present; `fn`, ternary, `for`, arrays/hashes absent); recorded that the Go implementation now has a fourth engine (WASM, 259/259 corpus programs) |
+| 1.0.3-draft | 2026-12-12 | Engine-divergence fixes from a four-engine probe: Go truthiness aligned with SEMANTICS §4.1 and the C runtime (empty string/container and 0.0 falsy through `&&`/`||`), C float division by zero made IEEE-754 (§5.1) and float remainder implemented, INT64_MIN/-1 answered instead of trapping, WASM infinity rendering aligned to Go %g spelling, AOT wiring for upper/lower/append/trim builtins whose C functions already existed; nine corpus cases added (268 non-error programs) |
+| 1.0.4-draft | 2026-12-12 | Two resource/key decisions applied in every engine: hash keys restricted to Int/Bool/String (construction and indexing refuse other kinds by name in the C runtime and the WASM host, matching canonical Go; `get`/`hasKey` answer absent), store keys enforced STRING, and the 1024-frame call-depth limit given guards in AOT and WASM so overflow is `call frame depth exceeded` everywhere instead of a host stack crash. Pinned by `tests/conformance/limits_test.go` (270 non-error corpus programs) |

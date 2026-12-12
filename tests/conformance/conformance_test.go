@@ -2332,6 +2332,33 @@ var conformanceCases = []ConformanceCase{
 		Source:   `let m = -9223372036854775807 - 1; m % -1;`,
 		Expected: int64(0),
 	},
+	{
+		// Hashable keys are Integers, Booleans and Strings only. The C map
+		// once hashed floats by their bits and the WASM host accepted them,
+		// so this answered null, "x" and an error in three engines.
+		Name:           "Float Hash Key Is Refused",
+		Source:         `let h = {1.5: "x"}; h[1.5];`,
+		ExpectError:    "unusable as hash key",
+		ExpectCategory: object.CategoryTypeError,
+	},
+	{
+		Name:           "Null Hash Key Is Refused",
+		Source:         `let h = {null: "x"}; h[null];`,
+		ExpectError:    "unusable as hash key",
+		ExpectCategory: object.CategoryTypeError,
+	},
+	{
+		// Checked reads stay checked: an unhashable key is absent (None),
+		// matching the canonical Hash.Get, where `[k]` indexing refuses.
+		Name:     "Checked Get With Unhashable Key Is None",
+		Source:   `unwrapOr(get({"a": 1}, 1.5), -1);`,
+		Expected: int64(-1),
+	},
+	{
+		Name:     "HasKey With Unhashable Key Is False",
+		Source:   `hasKey({"a": 1}, null);`,
+		Expected: false,
+	},
 }
 
 // TestDualEngineConformance runs every case through the interpreter and the virtual

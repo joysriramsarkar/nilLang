@@ -37,6 +37,37 @@
 #define NIL_MAP_LOAD_NUMERATOR 1
 #define NIL_MAP_LOAD_DENOMINATOR 2
 
+/* Which values may be map keys: integers, booleans and strings.
+ *
+ * That is the canonical set — the evaluator's Hashable interface admits
+ * exactly Integer, Boolean and String, and a float or null key is a type
+ * error there. This runtime once hashed floats by their bits and accepted
+ * null, which made `{1.5: "x"}[1.5]` answer null here while the canonical
+ * engines raised, and `"x"` in the WASM host. One language gets one answer:
+ * construction and indexing refuse other kinds by name, while the checked
+ * operations (`nil_get`, `nil_has_key`) treat them as simply absent, which
+ * is what the Go Hash.Get does with a non-Hashable key. */
+static int map_key_hashable(NilValue key) {
+  switch (key & NIL_TAG_MASK) {
+  case NIL_TAG_INT:
+  case NIL_TAG_FALSE:
+  case NIL_TAG_TRUE:
+    return 1;
+  case NIL_TAG_PTR: {
+    int kind = nil_object_kind(key);
+    return kind == NIL_OBJ_STRING || kind == NIL_OBJ_INTBOX;
+  }
+  default:
+    return 0;
+  }
+}
+
+static void panic_unhashable_key(NilValue key) {
+  char message[96];
+  snprintf(message, sizeof(message), "unusable as hash key: %s", nil_type_name(key));
+  nil_panic(NIL_ERR_TYPE, message);
+}
+
 /* ── Indexing ─────────────────────────────────────────────────────────── */
 
 /* nil_index_string reads one character of a string.
@@ -140,6 +171,9 @@ NilValue nil_index_get(NilValue container, NilValue key) {
     return nil_array_get(container, key);
 
   case NIL_OBJ_MAP:
+    if (!map_key_hashable(key)) {
+      panic_unhashable_key(key);
+    }
     return nil_map_get(container, key);
 
   case NIL_OBJ_STRING:
@@ -601,6 +635,9 @@ NilValue nil_map_set(NilValue value, NilValue key, NilValue element) {
   if (map == NULL) {
     nil_panic(NIL_ERR_TYPE, "cannot assign a key on a value that is not a map");
   }
+  if (!map_key_hashable(key)) {
+    panic_unhashable_key(key);
+  }
 
   /* Grow before probing, so the insertion that triggers the growth cannot find the
    * table already full. */
@@ -839,6 +876,11 @@ NilValue nil_has_key(NilValue value, NilValue key) {
   if (map == NULL) {
     nil_panic(NIL_ERR_TYPE, "cannot test a key on a value that is not a map");
   }
+  /* A checked question about an unhashable key is answered "no", not refused:
+   * the canonical Hash.Get returns not-found for a non-Hashable key. */
+  if (!map_key_hashable(key)) {
+    return nil_bool_new(0);
+  }
   if (map->count == 0) {
     return nil_bool_new(0);
   }
@@ -946,7 +988,9 @@ NilValue nil_get(NilValue container, NilValue key) {
 
   case NIL_OBJ_MAP: {
     NilMap *map = map_of(container);
-    if (map->count != 0) {
+    /* Checked reads stay checked: an unhashable key is absent (None), exactly
+     * as the canonical Hash.Get answers, where `[k]` indexing would refuse. */
+    if (map->count != 0 && map_key_hashable(key)) {
       int found = 0;
       size_t slot = map_find(map, key, &found);
       if (found) {
@@ -1258,9 +1302,26 @@ NilValue nil_sver(NilValue value) {
 
 NilValue nil_store(NilValue value) { return value; }
 
-NilValue nil_store_get(NilValue store, NilValue key) { return nil_map_get(store, key); }
+/* A store's keys are strings — that is the reactive handle's rule in the
+ * canonical engines (`key for store_get must be STRING`), so it is enforced
+ * here rather than inheriting the map's wider key set. */
+NilValue nil_store_get(NilValue store, NilValue key) {
+  if (nil_object_kind(key) != NIL_OBJ_STRING) {
+    char message[96];
+    snprintf(message, sizeof(message), "key for `store_get` must be STRING, got %s",
+             nil_type_name(key));
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  return nil_map_get(store, key);
+}
 
 NilValue nil_store_set(NilValue store, NilValue key, NilValue value) {
+  if (nil_object_kind(key) != NIL_OBJ_STRING) {
+    char message[96];
+    snprintf(message, sizeof(message), "key for `store_set` must be STRING, got %s",
+             nil_type_name(key));
+    nil_panic(NIL_ERR_TYPE, message);
+  }
   return nil_map_set(store, key, value);
 }
 

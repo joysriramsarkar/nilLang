@@ -156,7 +156,7 @@ When an unrecoverable operational condition occurs during execution, the runtime
 |---|---|---|
 | `DivisionByZero` | Integer division or modulo by zero (`/ 0`, `% 0`) | Terminate with `RuntimeError: division by zero`. |
 | `StackOverflow` | VM evaluation stack exceeds maximum allocated depth | Terminate with `RuntimeError: stack overflow`. |
-| `FrameOverflow` | Call frame depth exceeds `MaxFrames` | Terminate with `RuntimeError: call frame overflow`. |
+| `FrameOverflow` | Call frame depth exceeds 1024 | Terminate with `RuntimeError: call frame overflow` (Go engines) or the message `call frame depth exceeded` (AOT/WASM guards). The limit is the language's, not an engine's: the VM's `MaxFrames`, the evaluator's depth limit, the LLVM emitter's guard and the WASM emitter's guard are all 1024, so a program that overflows in one engine overflows in all of them instead of crashing a host stack. |
 | `IndexOutOfBounds` | Array index $< 0$ or $\ge \text{length}$ | Returns `Null` or raises `IndexOutOfBounds`. |
 | `InvalidBytecode` | Unknown opcode or malformed instruction sequence | Terminate with `RuntimeError: invalid opcode 0x..`. |
 | `CapabilityDenied` | `OpNativeCall` lacks host authorization | Terminate with `RuntimeError: capability <name> denied`. |

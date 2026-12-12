@@ -649,7 +649,7 @@ NilLang compiles directly from MIR to standard WebAssembly (WASM) modules
 - Provides a unified host runtime (`nil_runtime.js`) for the tagged value
   operations, builtins, closures, collections, Optionals/Results, reactivity,
   DOM bindings, canvas drawing, timer scheduling, and console I/O.
-- Executes all **268 non-error programs** in the shared conformance corpus
+- Executes all **270 non-error programs** in the shared conformance corpus
   under Node; the value returned by `main` matches the interpreter and VM.
 - Powers the `alap/web` profile, transforming declarative Alap components into
   high-performance web applications.

@@ -131,7 +131,7 @@ sees the trap.
 
 `tests/conformance/wasm_test.go` instantiates every non-error program in the
 shared corpus under Node and compares the inspected value with the same
-expectation the interpreter and VM use: **268 of 268** at the time of writing.
+expectation the interpreter and VM use: **270 of 270** at the time of writing.
 `compiler/wasm/execute_test.go` adds targeted cases for closures, collections,
 Optionals, Results, enums and reactivity. Both skip when Node is absent, so a
 machine without a WASM host still builds the project.
@@ -143,3 +143,10 @@ machine without a WASM host still builds the project.
 - FFI crossings are not part of the WASM ABI; a WASM module cannot call C.
 - The host heap is an arena, not a collected heap.
 - `sleep` refuses rather than pretending to block.
+- Call depth is capped at 1024 frames, as in every other engine: each
+  emitted function increments a module counter on entry and decrements it
+  on return, and crossing the limit panics with
+  `call frame depth exceeded` instead of exhausting the host stack.
+- Hash keys are `Int`/`Bool`/`String` only, as in the canonical engines:
+  construction and indexing refuse other kinds by name, while `get` and
+  `hasKey` answer absent. Store keys must be strings.

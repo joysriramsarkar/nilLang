@@ -56,6 +56,12 @@ type Emitter struct {
 	// current is the function being emitted.
 	current *functionState
 
+	// depthGuarded and depthExceededLabel describe the current function's
+	// call-depth guard (see emitFunction): whether it was emitted, and the
+	// label of the block that reports exceeding it.
+	depthGuarded       bool
+	depthExceededLabel string
+
 	// ffiDecls are the extra runtime symbols this module needs declared, beyond the
 	// ones every module has.
 	//
@@ -206,6 +212,7 @@ func (e *Emitter) queue(line string) {
 // value the program never chose.
 func (e *Emitter) emitFallOff(b *strings.Builder, fn *mir.Function) {
 	_ = fn
+	e.emitDepthDecrement(b)
 	b.WriteString("  ret i64 0\n")
 }
 
@@ -247,6 +254,7 @@ func (e *Emitter) emitTerminator(b *strings.Builder, term mir.Terminator, fn *mi
 			// refers to it by name. Without this the module said "use of undefined
 			// value %kint0" over a return that looks perfectly ordinary.
 			e.flushPending(b)
+			e.emitDepthDecrement(b)
 			fmt.Fprintf(b, "  ret i64 %s\n", value)
 			break
 		}
@@ -505,9 +513,10 @@ func llvmSymbol(name string) string {
 // from a fixed address instead of a call, and a constant used in a hundred places
 // becomes a hundred references to one value rather than a hundred computations.
 func (e *Emitter) emitGlobals(b *strings.Builder) {
-	if len(e.globals) == 0 && len(e.globalVars) == 0 {
-		return
-	}
+	// The call-depth counter every guarded function increments on entry and
+	// decrements on return. It is module state rather than a parameter
+	// because a call chain crosses functions that share no frame.
+	b.WriteString("@nil.call_depth = global i64 0, align 8\n")
 	// Mutable top-level bindings first. Zero is the representation of null, so
 	// a global read before main stores it is null rather than an undefined
 	// symbol.
@@ -556,6 +565,53 @@ func collectClosureFns(program *mir.Program) map[string]bool {
 		scan(fn)
 	}
 	return out
+}
+
+// maxCallDepth is the call-frame limit every engine enforces: the VM's
+// MaxFrames and the evaluator's evalCallDepthLimit are both this number, and
+// the AOT and WASM emitters guard with the same value so a program that
+// overflows in one engine overflows in all of them — with a named error
+// instead of a host stack crash.
+const maxCallDepth = 1024
+
+// emitDepthDecrement balances the entry increment on a return path.
+func (e *Emitter) emitDepthDecrement(b *strings.Builder) {
+	if !e.depthGuarded {
+		return
+	}
+	old := e.tmp("depthdec")
+	restored := e.tmp("depthrestored")
+	fmt.Fprintf(b, "  %%%s = load i64, ptr @nil.call_depth, align 8\n", old)
+	fmt.Fprintf(b, "  %%%s = sub i64 %%%s, 1\n", restored, old)
+	fmt.Fprintf(b, "  store i64 %%%s, ptr @nil.call_depth, align 8\n", restored)
+}
+
+// entryIsJumpTarget reports whether any terminator jumps back to the first
+// block. The depth guard increments in the entry block, so a loop edge into
+// it would increment without bound; such a function (not one the MIR lowerer
+// produces, whose entry block is never a target) is left unguarded rather
+// than guarded wrongly.
+func entryIsJumpTarget(fn *mir.Function) bool {
+	if len(fn.Blocks) == 0 || fn.Blocks[0] == nil {
+		return false
+	}
+	entry := fn.Blocks[0].ID
+	for _, block := range fn.Blocks {
+		if block == nil {
+			continue
+		}
+		switch term := block.Terminator.(type) {
+		case mir.JumpTerminator:
+			if term.Target == entry {
+				return true
+			}
+		case mir.BranchTerminator:
+			if term.TrueTarget == entry || term.FalseTarget == entry {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // emitFunction writes one function definition.
@@ -653,6 +709,25 @@ func (e *Emitter) emitFunction(b *strings.Builder, fn *mir.Function, symbol stri
 		}
 	}
 
+	// Call-depth guard: increment the module counter and branch to the
+	// reporting block past the limit. The continuation is its own named
+	// block so the entry block still ends with the guard's conditional
+	// branch, and so any phis for the first MIR block open theirs.
+	e.depthGuarded = !entryIsJumpTarget(fn)
+	if e.depthGuarded {
+		bodyLabel := e.tmp("depthbody")
+		e.depthExceededLabel = e.tmp("depthexceeded")
+		oldDepth := e.tmp("depthold")
+		newDepth := e.tmp("depthnew")
+		over := e.tmp("depthover")
+		fmt.Fprintf(b, "  %%%s = load i64, ptr @nil.call_depth, align 8\n", oldDepth)
+		fmt.Fprintf(b, "  %%%s = add i64 %%%s, 1\n", newDepth, oldDepth)
+		fmt.Fprintf(b, "  store i64 %%%s, ptr @nil.call_depth, align 8\n", newDepth)
+		fmt.Fprintf(b, "  %%%s = icmp ugt i64 %%%s, %d\n", over, newDepth, maxCallDepth)
+		fmt.Fprintf(b, "  br i1 %%%s, label %%%s, label %%%s\n", over, e.depthExceededLabel, bodyLabel)
+		fmt.Fprintf(b, "%s:\n", bodyLabel)
+	}
+
 	// A MIR temp assigned in more than one block is a cross-block value, and LLVM
 	// needs a `phi` to join them.
 	//
@@ -695,6 +770,18 @@ func (e *Emitter) emitFunction(b *strings.Builder, fn *mir.Function, symbol stri
 		if err := e.emitTerminator(b, block.Terminator, fn); err != nil {
 			return err
 		}
+	}
+
+	if e.depthGuarded {
+		const message = "call frame depth exceeded"
+		messageValue := e.tmp("depthmsg")
+		fmt.Fprintf(b, "%s:\n", e.depthExceededLabel)
+		fmt.Fprintf(b, "  %%%s = call i64 @nil_string_lit(ptr @%s, i64 %d)\n",
+			messageValue, e.stringConstant(message), len(message))
+		fmt.Fprintf(b, "  call i64 @nil_unreachable(i64 %%%s)\n", messageValue)
+		b.WriteString("  unreachable\n")
+		e.depthGuarded = false
+		e.depthExceededLabel = ""
 	}
 
 	b.WriteString("}\n\n")

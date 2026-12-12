@@ -31,6 +31,14 @@ const (
 	// wasmHostABIVersion is exported as __nil_abi so a host can refuse a module
 	// whose import contract it does not implement.
 	wasmHostABIVersion = 1
+
+	// wasmMaxCallDepth is the shared frame limit: the VM's MaxFrames and the
+	// evaluator's evalCallDepthLimit are both 1024, and every emitted function
+	// increments a module counter on entry and decrements it on return so a
+	// program that overflows in one engine overflows — with this message —
+	// in all of them instead of crashing the host stack.
+	wasmMaxCallDepth  = 1024
+	depthExceededText = "call frame depth exceeded"
 )
 
 // wasmImport is one imported host function.
@@ -148,6 +156,11 @@ type moduleLayout struct {
 	mainType   int
 	invokeType int
 	abiType    int
+
+	// depthGlobal is the WASM global index of the call-depth counter, after
+	// every user global. depthMsgOff locates the interned refusal message.
+	depthGlobal int
+	depthMsgOff uint32
 }
 
 // newLayout plans one program.
@@ -211,6 +224,9 @@ func newLayout(prog *mir.Program) *moduleLayout {
 	for _, name := range l.userNames {
 		l.watNames[name] = uniqueSymbol(sanitize(name), used)
 	}
+
+	l.depthGlobal = len(l.globals)
+	l.depthMsgOff = l.strings.intern(depthExceededText)
 
 	l.buildTypes()
 	return l

@@ -505,14 +505,26 @@
 
   /* -- collections ------------------------------------------------- */
 
+  // Hashable keys are integers, booleans and strings — the canonical Go
+  // Hashable set. Floats and null were accepted here (and hashed by bits in
+  // the C map) while the Go engines raised, so `{1.5: "x"}[1.5]` gave three
+  // different answers in three engines. Construction and indexing refuse by
+  // name through keyOf; the checked operations (get/hasKey) use tryKeyOf and
+  // answer absent, matching the canonical Hash.Get.
   function keyOf(word) {
     var kind = kindOf(word);
     if (kind === "str") return "s:" + inspect(word);
     if (kind === "int") return "i:" + intValueOf(word).toString();
-    if (kind === "float") return "f:" + formatFloat(floatValueOf(word));
     if (kind === "bool") return "b:" + (tagOf(word) === TAG_TRUE ? "1" : "0");
-    if (kind === "nil") return "n:";
     throw new Error("unusable as hash key: " + typeName(word));
+  }
+
+  function tryKeyOf(word) {
+    try {
+      return keyOf(word);
+    } catch (e) {
+      return null;
+    }
   }
 
   function mapObject(word) {
@@ -688,7 +700,8 @@
       }
       case "hasKey": {
         var table = mapEntries(args[0]);
-        return wordOfBool(table.has(keyOf(args[1])));
+        var hasKeyName = tryKeyOf(args[1]);
+        return wordOfBool(hasKeyName !== null && table.has(hasKeyName));
       }
       case "indexOf": {
         var haystack = arrayItems(args[0]);
@@ -710,7 +723,9 @@
             : wordOfOptional(true, element);
         }
         if (containerKind === "map" || containerKind === "store") {
-          var entry = mapObject(args[0]).v.get(keyOf(args[1]));
+          var getName = tryKeyOf(args[1]);
+          var entry =
+            getName === null ? null : mapObject(args[0]).v.get(getName);
           return entry ? wordOfOptional(true, entry.value) : wordOfOptional(false);
         }
         throw new Error(
@@ -920,6 +935,11 @@
         if (!store || store.k !== "store") {
           throw new Error("`store_get` expects a store, got " + typeName(args[0]));
         }
+        if (kindOf(args[1]) !== "str") {
+          throw new Error(
+            "key for `store_get` must be STRING, got " + typeName(args[1]),
+          );
+        }
         var storeEntry = store.v.get(keyOf(args[1]));
         return storeEntry ? storeEntry.value : NIL;
       }
@@ -927,6 +947,11 @@
         var writable = objectOf(args[0]);
         if (!writable || writable.k !== "store") {
           throw new Error("`store_set` expects a store, got " + typeName(args[0]));
+        }
+        if (kindOf(args[1]) !== "str") {
+          throw new Error(
+            "key for `store_set` must be STRING, got " + typeName(args[1]),
+          );
         }
         var storeKey = keyOf(args[1]);
         var previous = writable.v.get(storeKey);

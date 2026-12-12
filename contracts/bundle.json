@@ -25,8 +25,8 @@
     {
       "path": "compatibility/matrix.json",
       "status": "stable",
-      "sha256": "7b6e0614bbd5daae23f522fd1c3eb240f1ea4a3f48d0161d53534fe6f5eb7699",
-      "bytes": 13464
+      "sha256": "9436162ced4c53addcec9a018da28c4d96f4c52821fc2433094d90b767f86e39",
+      "bytes": 13459
     },
     {
       "path": "nilax/manifest-v1.schema.json",

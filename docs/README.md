@@ -27,7 +27,7 @@ Welcome to the technical documentation repository for **NilLang**, the **Alap Fr
 - **[WebAssembly Host ABI](spec/WASM.md)**:
   - The tagged value word, host heap and import contract.
   - Exports, closure dispatch and builtin surface.
-  - Conformance evidence (268 of 268 non-error corpus programs) and known limits.
+  - Conformance evidence (270 of 270 non-error corpus programs) and known limits.
 
 ---
 
