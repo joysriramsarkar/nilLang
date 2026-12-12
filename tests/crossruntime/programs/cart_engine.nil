@@ -1,0 +1,99 @@
+// NilBazaar cart engine — reference program for the portable subset.
+//
+// This is the cart.nil logic from the nilbazar application, rewritten as one
+// self-contained program so every engine runs the same source. It exercises
+// exactly the constructs whose portability was in question: `fn`, `for ... in`,
+// the ternary `?:`, string interpolation, indexing, mutation through a hash,
+// and the builtins len/push/str.
+//
+// Business rules (unchanged from the application):
+//   NILANG20   -> 20% off the subtotal
+//   ONURON500  -> 500 off, capped at the subtotal (the ternary)
+//   FREESHIP or discounted subtotal >= 3000 or empty cart -> shipping 0
+//   otherwise shipping 60 (Dhaka delivery charge)
+
+fn createCart() {
+  return {
+    "items": [], "subtotal": 0, "discount": 0,
+    "couponCode": "", "vat": 0, "shipping": 0,
+    "total": 0, "itemCount": 0
+  };
+}
+
+fn addItem(cart, product, qty) {
+  if (qty <= 0) { return cart; }
+  let found = false;
+  let i = 0;
+  while (i < len(cart.items)) {
+    if (cart.items[i].id == product.id) {
+      cart.items[i].qty = cart.items[i].qty + qty;
+      found = true;
+      break;
+    }
+    i = i + 1;
+  }
+  if (!found) {
+    cart.items = push(cart.items, {"id": product.id, "price": product.price, "qty": qty});
+  }
+  return recalculateCart(cart);
+}
+
+fn recalculateCart(cart) {
+  let sub = 0;
+  let count = 0;
+  for item in cart.items {
+    sub = sub + (item.price * item.qty);
+    count = count + item.qty;
+  }
+
+  let disc = 0;
+  if (cart.couponCode == "NILANG20") {
+    disc = (sub * 20) / 100;
+  } else if (cart.couponCode == "ONURON500") {
+    disc = sub > 500 ? 500 : sub;
+  }
+
+  let discountedSub = sub - disc;
+  let vat = (discountedSub * 5) / 100;
+
+  if (cart.couponCode == "FREESHIP" || discountedSub >= 3000 || count == 0) {
+    cart.shipping = 0;
+  } else {
+    cart.shipping = 60;
+  }
+
+  cart.subtotal = sub;
+  cart.discount = disc;
+  cart.vat = vat;
+  cart.itemCount = count;
+  cart.total = discountedSub + vat + cart.shipping;
+  return cart;
+}
+
+let catalog = [
+  {"id": "rice-5kg", "name": "Miniket Rice 5kg", "price": 380},
+  {"id": "oil-1l", "name": "Soybean Oil 1L", "price": 145},
+  {"id": "atta-2kg", "name": "Atta 2kg", "price": 120}
+];
+
+let cart = createCart();
+cart = addItem(cart, catalog[0], 2);
+cart = addItem(cart, catalog[0], 1);
+cart = addItem(cart, catalog[1], 1);
+cart.couponCode = "NILANG20";
+cart = recalculateCart(cart);
+
+println("সাবটোটাল: " + str(cart.subtotal));
+println("ছাড়: " + str(cart.discount));
+println("ভ্যাট: " + str(cart.vat));
+println("ডেলিভারি: " + str(cart.shipping));
+println("মোট: " + str(cart.total));
+println("আইটেম: \(cart.itemCount)");
+println("লাইন: " + str(len(cart.items)) + ", প্রথম qty: " + str(cart.items[0].qty));
+
+let small = createCart();
+small = addItem(small, catalog[2], 1);
+small.couponCode = "ONURON500";
+small = recalculateCart(small);
+println("ছোট কার্ট ছাড়: " + str(small.discount));
+println("ছোট কার্ট মোট: " + str(small.total));

@@ -126,6 +126,23 @@ func TestEveryValueIsDefinedBeforeItIsUsed(t *testing.T) {
 	}
 }
 
+// TestConsoleOutputLowersToRuntimePrints pins the variadic print family.
+//
+// `println(a, b)` has no single runtime symbol — it is a join — so the emitter
+// prints each argument, a space between them, and a newline. A program's own
+// `fn println` must still win over the builtin, which is why the special case
+// checks what the module defines first.
+func TestConsoleOutputLowersToRuntimePrints(t *testing.T) {
+	ir := emitFor(t, `println("total: ", 42); print("x"); puts("done");`)
+	if strings.Count(ir, "call void @nil_print(") < 5 {
+		t.Errorf("expected a print call per argument, separator and newline:\n%s", ir)
+	}
+	shadowed := emitFor(t, `fn println(x) { return x; } println(1);`)
+	if strings.Contains(shadowed, "call void @nil_print(") {
+		t.Errorf("a user-defined println must not be lowered to the runtime print:\n%s", shadowed)
+	}
+}
+
 // TestARefusalNamesTheConstruct is the rule above, stated on its own.
 //
 // A back end that emits a module referring to a function nobody defined produces

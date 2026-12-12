@@ -605,6 +605,42 @@ func (e *Emitter) emitCall(b *strings.Builder, i mir.CallInst) error {
 		return e.assignTo(b, i.Dest, "%"+tmp)
 	}
 
+	// Console output is variadic, so it cannot ride the one-symbol-per-builtin
+	// table below: `println(a, b)` prints the arguments joined by one space and
+	// a newline (`print` omits the newline, `puts` is `println`). Lowering it as
+	// a sequence of one-argument prints keeps the join in the emitter and the
+	// rendering in the runtime, where every engine's text already agrees (see
+	// runtime/core/src/output.c). The result is nil, as in both Go engines.
+	//
+	// A program's own `fn println` or an `extern "println"` keeps its meaning:
+	// the special case only fires for a name nothing in the module defines.
+	if (i.Callee == "print" || i.Callee == "println" || i.Callee == "puts") &&
+		!e.moduleDefines(i.Callee) && !e.isForeign(i.Callee) {
+		emitText := func(text string) error {
+			value, err := e.constant(text)
+			if err != nil {
+				return err
+			}
+			e.flushPending(b)
+			fmt.Fprintf(b, "  call void @nil_print(i64 %s)\n", value)
+			return nil
+		}
+		for index, arg := range args {
+			if index > 0 {
+				if err := emitText(" "); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintf(b, "  call void @nil_print(%s)\n", arg)
+		}
+		if i.Callee != "print" {
+			if err := emitText("\n"); err != nil {
+				return err
+			}
+		}
+		return e.assignTo(b, i.Dest, "0") // NIL_TAG_NIL
+	}
+
 	if i.Callee != "" && isRuntimeSymbol(i.Callee) {
 		symbol, err := builtinSymbol(i.Callee, len(i.Args))
 		if err != nil {

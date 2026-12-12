@@ -1,6 +1,6 @@
 # NilLang Canonical Language Specification
 
-**Version:** 1.0.1-draft
+**Version:** 1.0.2-draft
 **Status:** Compatibility Matrix Reference
 **Purpose:** Authoritative cross-implementation compatibility reference
 
@@ -16,7 +16,7 @@ with the canonical Go implementation as the reference.
 
 | Implementation | Location | Maturity |
 |----------------|----------|----------|
-| **nilLang (Go)** — canonical | `nilLang/` | Production: 3 engines (evaluator, VM, AOT/LLVM), full type checker, conformance suite under `nilLang/tests/crossruntime/` |
+| **nilLang (Go)** — canonical | `nilLang/` | Production: 4 engines (evaluator, VM, AOT/LLVM, WASM), full type checker, conformance suites under `nilLang/tests/conformance/` and `nilLang/tests/crossruntime/` |
 | **Rust runtime** | `onuronOS/runtime/nillang/` | Prototype: parser + JSON bytecode + UI-oriented VM |
 | **alap-framework (Go)** | `alap-framework/` | Early-alpha: separate lexer/parser/NABC VM, non-fatal type checker |
 
@@ -31,6 +31,51 @@ with the canonical Go implementation as the reference.
 Every value below was checked against the implementation's source. Where a cell is
 ⚠️ or ❌ the Notes column names the reason. See `alap-framework/RELATIONSHIP.md`
 and `onuronOS/runtime/nillang/README.md` for the maturity discussion.
+
+---
+
+## 1a. Dialect rule and the portable subset
+
+There is one canonical grammar, and it is the Go implementation's. Two
+spellings in the wild are not it:
+
+- The function keyword is **`fn`**. The Rust subset runtime accepts `func`;
+  `func` is that runtime's dialect word, not a second canonical spelling. A
+  portable program writes `fn`.
+- `for <name> in <expr> { ... }` and the ternary `<cond> ? <a> : <b>` are
+  canonical (Go ✅ in §4). A runtime that cannot execute them must refuse them
+  **by name** — a parse error that names the construct — and must not parse-and-
+  ignore, stub, or approximate them. That is the rule `contracts/compatibility/matrix.json`
+  records for `onuronOS/runtime`, stated here so a reader does not have to find
+  it in a JSON file.
+
+### The portable subset (Level 1)
+
+A program may claim portability across the canonical engines when it uses only:
+
+| Area | Constructs |
+|---|---|
+| Functions | `fn name(a, b) { ... }`, recursion, higher-order calls, closures |
+| Bindings | `let`, assignment, compound assignment |
+| Control flow | `if`/`else if`/`else`, `while` with `break`/`continue`, `for ... in` (array, string, range), ternary `?:` |
+| Data | array and hash literals, indexing `a[i]`, member access and mutation `a.field`, nested mutation `a[i].field = v` |
+| Strings | `+` concatenation (including string + number), interpolation `\(expr)` |
+| Operators | arithmetic, comparison, `&&`/`\|\|`/`!`, unary `-` |
+| Builtins | `len`, `push`, `first`, `last`, `rest`, `str`, `print`, `println`, `puts` |
+
+The reference program for this subset is
+`tests/crossruntime/programs/cart_engine.nil` — the nilbazar cart logic as one
+self-contained program (coupon percentages, the `ONURON500` ternary cap, the
+free-shipping threshold). `TestCartEngineAcrossEveryEngine` runs it through the
+evaluator, the VM, AOT/LLVM and WASM and compares the printed output in all
+four. The value corpus (`tests/conformance/`, 259 non-error programs) is the
+wider gate; the cart program is the realistic-application gate.
+
+A subset runtime earns a construct only by running that program (or the corpus
+subset it claims) with the same output. Until the Rust runtime can execute
+arrays and hashes at all, it cannot run the cart program regardless of `for`
+or the ternary — which is why §16 lists the value model first and the keywords
+second.
 
 ---
 
@@ -99,7 +144,7 @@ and `onuronOS/runtime/nillang/README.md` for the maturity discussion.
 
 | Feature | Go | Rust | alap | Notes |
 |---------|-----|------|------|-------|
-| `fn` declaration | ✅ | ⚠️ | ✅ | alap keyword is `function` |
+| `fn` declaration | ✅ | ⚠️ | ✅ | Rust keyword is `func` (non-canonical, §1a); alap keyword is `function` |
 | Anonymous functions | ✅ | ❌ | ✅ | |
 | Closures | ✅ | ❌ | ❌ | alap: capture set never populated |
 | Recursion | ✅ | ⚠️ | ✅ | |
@@ -263,21 +308,29 @@ and `onuronOS/runtime/nillang/README.md` for the maturity discussion.
 ## 16. Rust Runtime Limitations
 
 The Rust runtime (`onuronOS/runtime/nillang`) is a **prototype** that supports a
-subset of NilLang syntax focused on UI app definitions:
+subset of NilLang syntax focused on UI app definitions. Verified against its
+README and parser/VM source:
 
-- ✅ Parser for basic syntax
-- ✅ JSON bytecode serialization (`NILB`/v1)
-- ✅ Basic VM for app/state management
-- ✅ Struct and app definitions
-- ⚠️ Event dispatch — hardcoded patterns (`btn_launch`, `set_*`)
+- ✅ Parser for basic syntax; JSON bytecode serialization (`NILB`/v1)
+- ✅ Basic VM for app/state management, struct/app/component definitions
+- ✅ Scalar expressions (`Str`/`Int`/`Bool` values only), `if`/`else`, `while`
+  with `break`/`continue`, block-scoped `let`, bounded statement budget
+- ✅ User functions — spelled `func` there, not canonical `fn` (§1a)
+- ✅ `@Native` capability declarations, honoured only with a granted capability
+  and a registered host binding
 - ⚠️ Scene rendering — XML strings only, no render pipeline
-- ❌ No expression evaluation
-- ❌ No control flow execution
-- ❌ No function calls
-- ❌ No error handling
-- ❌ No standard library
+- ❌ No `fn` keyword, no ternary `?:`, no `for ... in`
+- ❌ No array/hash values, no indexing or member access, no nested mutation —
+  so the Level-1 reference program (`cart_engine.nil`) cannot run there yet
+- ❌ No string interpolation, no modules linking, no `Result`/`Option`
+- ❌ No standard library beyond `len/int/str/upper/lower/now` on scalars;
+  `push` and the collection/string helpers do not exist
 
-**This is NOT a drop-in replacement for nilLang.**
+**This is NOT a drop-in replacement for nilLang.** Adding the `for` keyword or
+the ternary alone would not change that verdict: the missing value model
+(arrays and hashes) is what stands between the subset runtime and one shared
+reference program. The honest intermediate step is a refusal that names the
+construct, per §1a.
 
 ---
 
@@ -302,3 +355,4 @@ See `alap-framework/RELATIONSHIP.md` for details.
 |---------|------|---------|
 | 1.0.0-draft | 2026-10-12 | Initial canonical specification |
 | 1.0.1-draft | 2026-10-12 | Corrected the alap-framework column to source-verified support; legacy all-✅ column conflated nilLang's internal `pkg/alap` layer with the separate alap-framework repo |
+| 1.0.2-draft | 2026-12-12 | Added the dialect rule and Level-1 portable subset (§1a) with `tests/crossruntime/programs/cart_engine.nil` as the four-engine reference program; re-verified the Rust column against `onuronOS/runtime/nillang` (scalar values, `func` spelling, `if`/`while`/locals/`@Native` present; `fn`, ternary, `for`, arrays/hashes absent); recorded that the Go implementation now has a fourth engine (WASM, 259/259 corpus programs) |

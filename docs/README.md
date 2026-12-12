@@ -20,6 +20,10 @@ Welcome to the technical documentation repository for **NilLang**, the **Alap Fr
   - Multi-tiered type system (Primitives, ADTs, Generics, Unions, Capabilities, and Effects).
   - Execution models: Tree-Walking Interpreter, High-Level IR (HIR), Mid-Level IR (MIR / CFG), WebAssembly, and Stack VM Bytecode.
 
+- **[Canonical Compatibility Specification](spec/LANGUAGE_SPEC_CANONICAL.md)**:
+  - Which features each implementation (Go canonical, Rust subset runtime in `onuronOS`, alap-framework) actually supports.
+  - The dialect rule (`fn`, not `func`) and the Level-1 portable subset, with `cart_engine.nil` as the cross-engine reference program.
+
 - **[WebAssembly Host ABI](spec/WASM.md)**:
   - The tagged value word, host heap and import contract.
   - Exports, closure dispatch and builtin surface.

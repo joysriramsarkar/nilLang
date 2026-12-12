@@ -119,7 +119,7 @@
       "component": "onuronOS/runtime",
       "claim": "Nilang 0.1 subset runtime",
       "status": "partial",
-      "rule": "A Rust mini-VM in onuronOS is a subset runtime, not a second implementation of the language. It may claim support only for the subset its conformance run covers. Any construct it cannot execute must be refused explicitly, not approximated."
+      "rule": "A Rust mini-VM in onuronOS is a subset runtime, not a second implementation of the language. It may claim support only for the subset its conformance run covers. Any construct it cannot execute must be refused explicitly, not approximated. The canonical keyword is fn (the subset runtime's func is a dialect spelling), and the benchmark it cannot yet run is tests/crossruntime/programs/cart_engine.nil: it has no array/hash values, no for-in, no ternary and no fn keyword. See docs/spec/LANGUAGE_SPEC_CANONICAL.md section 1a for the portable subset."
     },
     {
       "component": "nilos-emulator",
