@@ -712,6 +712,10 @@ var runtimeBuiltins = map[string]string{
 	"str":         "nil_to_str",
 	"isNull":      "nil_is_null",
 	"substr":      "nil_substr",
+	"upper":       "nil_string_to_upper",
+	"lower":       "nil_string_to_lower",
+	"trim":        "nil_string_trim",
+	"append":      "nil_push",
 	"reverse":     "nil_reverse",
 	"sort":        "nil_sort",
 	"indexOf":     "nil_index_of",
@@ -775,6 +779,16 @@ func builtinSymbol(name string, arity int) (string, error) {
 	}
 
 	switch name {
+	case "trim":
+		// The one-argument form trims whitespace. The two-argument cutset
+		// form is valid in the Go engines but has no runtime function yet, so
+		// it is refused by name rather than silently trimming whitespace.
+		switch arity {
+		case 1:
+			return "nil_string_trim", nil
+		default:
+			return "", fmt.Errorf("llvm: no lowering for trim with %d arguments: the cutset form has no runtime function yet", arity)
+		}
 	case "substr":
 		switch arity {
 		case 2:
@@ -811,6 +825,9 @@ var builtinArity = map[string]int{
 	"get":         2,
 	"len":         1,
 	"push":        2,
+	"append":      2,
+	"upper":       1,
+	"lower":       1,
 	"Ok":          1,
 	"Err":         1,
 	"Some":        1,

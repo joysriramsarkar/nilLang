@@ -194,6 +194,10 @@
 
   function formatFloat(value) {
     if (Object.is(value, -0)) return "-0";
+    // Go's %g spelling, which every engine's renderer is specified to match
+    // (runtime/core/src/output.c): +Inf / -Inf, not JavaScript's Infinity.
+    if (value === Infinity) return "+Inf";
+    if (value === -Infinity) return "-Inf";
     return String(value);
   }
 
@@ -341,10 +345,14 @@
       case "str":
         return "STRING";
       case "arr":
-      case "rarr":
         return "ARRAY";
       case "map":
       case "store":
+      // A reactive signal or reactive array is a hash handle in both Go
+      // engines (the evaluator builds one *object.Hash per handle), so
+      // `type(...)` answers HASH there and must answer HASH here.
+      case "rarr":
+      case "signal":
         return "HASH";
       case "opt":
         return "OPTIONAL";
@@ -354,8 +362,6 @@
         return "FUNCTION";
       case "cell":
         return "CAPTURE_CELL";
-      case "signal":
-        return "SIGNAL";
       default:
         return "OBJECT";
     }

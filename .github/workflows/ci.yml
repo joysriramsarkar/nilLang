@@ -70,6 +70,15 @@ jobs:
           go-version: '1.25.0'
           cache: true
 
+      # Declared, not borrowed from the runner image: the WASM execution
+      # tests instantiate modules under Node and skip silently without it,
+      # so an unpinned runner that dropped Node would go green while
+      # covering nothing.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       - name: Nilang 0.1 core stabilization gate
         run: go test ./tests/... ./compiler/parser ./compiler/typecheck ./compiler/formatter ./cmd/nil ./cmd/nil-runner
 
@@ -234,6 +243,12 @@ jobs:
         with:
           go-version: '1.25.0'
           cache: true
+
+      # See the test job: Node is the WASM host for the execution tests.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
       - name: Run conformance suites (no cache)
         run: go test -count=1 ./tests/...

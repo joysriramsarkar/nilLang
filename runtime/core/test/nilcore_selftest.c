@@ -102,6 +102,23 @@ static void test_integers(void) {
               nil_int_mod(nil_int_new(-7), nil_int_new(2)), -1);
   check_value("negation through zero", nil_int_sub(nil_int_new(0), nil_int_new(5)), -5);
 
+  /* INT64_MIN / -1 traps the x86 divide instruction instead of wrapping. The
+   * language defines wrapping (SEMANTICS §5.2), so both operations answer
+   * directly: the quotient wraps to INT64_MIN, the remainder is 0. */
+  check_value("INT64_MIN / -1 wraps instead of trapping",
+              nil_int_div(nil_int_new(INT64_MIN), nil_int_new(-1)), INT64_MIN);
+  check_value("INT64_MIN % -1 is 0 instead of trapping",
+              nil_int_mod(nil_int_new(INT64_MIN), nil_int_new(-1)), 0);
+
+  /* Float division by zero is IEEE-754 in this language, not an error
+   * (SEMANTICS §5.1): only integer division by zero raises. And `%` on floats
+   * is a truncated remainder, as the evaluator's math.Mod computes it. */
+  check_text("float division by zero is +Inf",
+             nil_float_div(nil_float_new(1.0), nil_float_new(0.0)), "+Inf");
+  check_text("0.0 / 0.0 is NaN",
+             nil_float_div(nil_float_new(0.0), nil_float_new(0.0)), "NaN");
+  check_text("float remainder", nil_int_mod(nil_float_new(5.5), nil_float_new(2.0)), "1.5");
+
   /* The inline representation has a boundary: an integer whose low three bits are already 0b011
    * cannot be tagged, so it is boxed. Both sides of that boundary have to read back as the same
    * number, because a program cannot tell which one it got. */

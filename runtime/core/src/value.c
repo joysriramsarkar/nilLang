@@ -863,22 +863,36 @@ NilValue nil_int_div(NilValue a, NilValue b) {
 }
 
 NilValue nil_int_mod(NilValue a, NilValue b) {
-  /* `%` on a float is a remainder, and the language has no float remainder operator;
-   * the caller's `as_float_pair` refuses it with a message naming both types. */
+  /* `%` on floats is a remainder with truncated semantics, exactly as the
+   * evaluator's evalFloatInfixExpression computes it with math.Mod: `5.5 % 2.0`
+   * is 1.5 in every engine. Division by zero is the evaluator's
+   * DivisionByZero error, not NaN, so it panics like integer modulo does. */
   if (nil_is_float(a) || nil_is_float(b)) {
-    nil_type_error("remainder", a, b);
-    return NIL_TAG_NIL;
+    if (!nil_is_number(a) || !nil_is_number(b)) {
+      nil_type_error("remainder", a, b);
+      return NIL_TAG_NIL;
+    }
+    double left = nil_float_value(a);
+    double right = nil_float_value(b);
+    if (right == 0.0) {
+      nil_panic(NIL_ERR_DIV_ZERO, "modulo by zero");
+    }
+    return nil_float_new(fmod(left, right));
   }
   return nil_int_mod_impl(a, b);
 }
 
 
+/* Integer arithmetic wraps on 64-bit boundaries (SEMANTICS.md §5.2), which in
+ * C is computed through uint64_t: signed overflow is undefined behaviour, and
+ * an optimiser is entitled to assume it never happens. The operands are the
+ * same bit patterns either way, so the cast changes nothing but the promise. */
 NilValue nil_int_add_impl(NilValue a, NilValue b) {
   int64_t left, right;
   if (!as_int_pair("add", a, b, &left, &right)) {
     return NIL_TAG_NIL;
   }
-  return nil_int_new(left + right);
+  return nil_int_new((int64_t)((uint64_t)left + (uint64_t)right));
 }
 
 NilValue nil_int_sub_impl(NilValue a, NilValue b) {
@@ -886,7 +900,7 @@ NilValue nil_int_sub_impl(NilValue a, NilValue b) {
   if (!as_int_pair("subtract", a, b, &left, &right)) {
     return NIL_TAG_NIL;
   }
-  return nil_int_new(left - right);
+  return nil_int_new((int64_t)((uint64_t)left - (uint64_t)right));
 }
 
 NilValue nil_int_mul_impl(NilValue a, NilValue b) {
@@ -894,7 +908,7 @@ NilValue nil_int_mul_impl(NilValue a, NilValue b) {
   if (!as_int_pair("multiply", a, b, &left, &right)) {
     return NIL_TAG_NIL;
   }
-  return nil_int_new(left * right);
+  return nil_int_new((int64_t)((uint64_t)left * (uint64_t)right));
 }
 
 NilValue nil_int_div_impl(NilValue a, NilValue b) {
@@ -904,6 +918,12 @@ NilValue nil_int_div_impl(NilValue a, NilValue b) {
   }
   if (right == 0) {
     nil_panic(NIL_ERR_DIV_ZERO, "division by zero");
+  }
+  /* INT64_MIN / -1 overflows, and the x86 divide instruction traps on it
+   * (SIGFPE) rather than wrapping. The language defines wrapping (§5.2), so
+   * the one overflowing quotient is answered directly. */
+  if (right == -1 && left == INT64_MIN) {
+    return nil_int_new(INT64_MIN);
   }
   /* Truncating, matching the interpreter. Flooring would make `-7 / 2` equal -4
    * where every other engine says -3, and the two disagreeing is exactly what this
@@ -918,6 +938,11 @@ NilValue nil_int_mod_impl(NilValue a, NilValue b) {
   }
   if (right == 0) {
     nil_panic(NIL_ERR_DIV_ZERO, "remainder by zero");
+  }
+  /* INT64_MIN % -1 traps the same way the division does; the remainder of a
+   * wrapping divide is 0. */
+  if (right == -1) {
+    return nil_int_new(0);
   }
   /* C's `%` truncates like `/` does, so the two agree. A floor-based modulo would
    * give `-7 % 2 == 1`, which is not what the interpreter reports. */
@@ -963,9 +988,9 @@ NilValue nil_float_mul(NilValue a, NilValue b) {
 NilValue nil_float_div(NilValue a, NilValue b) {
   double left, right;
   AS_FLOAT_PAIR("divide", a, b, left, right);
-  if (right == 0.0) {
-    nil_panic(NIL_ERR_DIV_ZERO, "division by zero");
-  }
+  /* Float division by zero is IEEE-754, not an error: SEMANTICS.md §5.1 makes
+   * `1.0 / 0.0` +Infinity and `0.0 / 0.0` NaN, which is what the evaluator and
+   * the VM produce. Only integer division by zero raises DivisionByZero. */
   return nil_float_new(left / right);
 }
 

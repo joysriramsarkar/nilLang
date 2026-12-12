@@ -1,6 +1,6 @@
 # NilLang Canonical Language Specification
 
-**Version:** 1.0.2-draft
+**Version:** 1.0.3-draft
 **Status:** Compatibility Matrix Reference
 **Purpose:** Authoritative cross-implementation compatibility reference
 
@@ -68,7 +68,7 @@ The reference program for this subset is
 self-contained program (coupon percentages, the `ONURON500` ternary cap, the
 free-shipping threshold). `TestCartEngineAcrossEveryEngine` runs it through the
 evaluator, the VM, AOT/LLVM and WASM and compares the printed output in all
-four. The value corpus (`tests/conformance/`, 259 non-error programs) is the
+four. The value corpus (`tests/conformance/`, 268 non-error programs) is the
 wider gate; the cart program is the realistic-application gate.
 
 A subset runtime earns a construct only by running that program (or the corpus

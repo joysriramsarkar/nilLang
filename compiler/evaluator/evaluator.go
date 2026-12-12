@@ -1139,6 +1139,20 @@ func isTruthy(obj object.Object) bool {
 		return false
 	case *object.Integer:
 		return value.Value != 0
+		// The cases below are SEMANTICS.md §4.1 and the C runtime's
+		// nil_truthy: a non-empty string is truthy, an empty container is
+		// falsy, and 0.0 (like NaN) is falsy. They matter through `&&`/`||`
+		// on Any-typed operands, whose static type does not restrict them to
+		// Bool the way an `if` condition is restricted. This copy and the
+		// VM's must change together.
+	case *object.Float:
+		return value.Value != 0 && value.Value == value.Value
+	case *object.String:
+		return len(value.Value) > 0
+	case *object.Array:
+		return value.Len() > 0
+	case *object.Hash:
+		return value.Len() > 0
 	default:
 		return true
 	}

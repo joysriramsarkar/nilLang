@@ -63,7 +63,7 @@
     "mir": {
       "description": "HIR to MIR lowering into the VM.",
       "features": {
-        "language_core":         { "status": "stable",       "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "All 259 conformance programs produce the same answer through AST bytecode and MIR, including checked indexing and the collection helpers. Closures (including mutable captures through shared cells) and task/await are lowered." },
+        "language_core":         { "status": "stable",       "evidence": "compiler/mir/engines_test.go, tests/conformance/mir_parity_test.go", "limitations": "All 268 non-error conformance programs produce the same answer through AST bytecode and MIR, including checked indexing and the collection helpers. Closures (including mutable captures through shared cells) and task/await are lowered." },
         "modules_imports":       { "status": "stable",       "evidence": "pkg/compiler/import_parity_test.go, pkg/compiler/modules_mir_test.go", "limitations": "File modules are inlined before HIR lowering (alias exports, nested imports, cycle detection); native modules expand to the __native_module__ builtin plus field binds." },
         "scope_shadowing":       { "status": "stable",       "evidence": "tests/scope_corpus_test.go — per-pass loop bindings and shadowed lets agree across backends including AOT." },
         "typed_hir":             { "status": "partial",      "limitations": "Typed HIR is the input; it is not yet the only input." },
@@ -89,7 +89,7 @@
       "description": "Ahead-of-time native compilation.",
       "status": "experimental",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "tests/conformance/threeengines_test.go", "limitations": "All 259 non-error corpus programs are compared across all three engines, including loops, match, enums, traits, module inlining, closures with mutable captures, function values, reactive signals/arrays/stores, checked indexing, collection helpers, Result/Optional constructors and top-level globals. The five expected-error programs are checked by the separate dual-engine error-model test." },
+        "language_core":         { "status": "partial",      "evidence": "tests/conformance/threeengines_test.go", "limitations": "All 268 non-error corpus programs are compared across all three engines, including loops, match, enums, traits, module inlining, closures with mutable captures, function values, reactive signals/arrays/stores, checked indexing, collection helpers, Result/Optional constructors and top-level globals. The five expected-error programs are checked by the separate dual-engine error-model test." },
         "ffi":                   { "status": "partial",      "evidence": "pkg/config/ffi_test.go", "limitations": "Library flag resolution is covered; linking on every supported target is not proven." },
         "gpu_real_submit":       { "status": "unsupported",  "limitations": "The GPU path is a simulation." },
         "reproducibility":       { "status": "partial",      "limitations": "Byte-identical output is proven for bundles built from the VM path." }
@@ -100,7 +100,7 @@
       "description": "WebAssembly backend.",
       "status": "experimental",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "tests/conformance/wasm_test.go", "limitations": "All 259 non-error corpus programs execute under the bundled host runtime and match the shared expectations, including loops, break/continue, match, enums, structs, closures with shared cells, collections, Optional/Result and reactive signals/arrays/stores. An unimplemented builtin or MIR instruction fails compilation rather than returning a stub. task/await, components and FFI crossings are outside the current lowering; the dynamic heap is a host arena, not a collected linear-memory heap." },
+        "language_core":         { "status": "partial",      "evidence": "tests/conformance/wasm_test.go", "limitations": "All 268 non-error corpus programs execute under the bundled host runtime and match the shared expectations, including loops, break/continue, match, enums, structs, closures with shared cells, collections, Optional/Result and reactive signals/arrays/stores. An unimplemented builtin or MIR instruction fails compilation rather than returning a stub. task/await, components and FFI crossings are outside the current lowering; the dynamic heap is a host arena, not a collected linear-memory heap." },
         "incremental_dom":       { "status": "partial",      "limitations": "Partial." }
       }
     },
@@ -109,7 +109,7 @@
       "description": "LLVM backend.",
       "status": "experimental",
       "features": {
-        "language_core": { "status": "partial", "evidence": "tests/conformance/threeengines_test.go", "limitations": "The LLVM emitter is the AOT backend's code generator and matches both Go engines on all 259 non-error corpus programs, including closures with mutable captures, function values, reactive primitives and inlined modules. Expected-error programs are checked by the error-model suite; component UI lowering remains outside the corpus." }
+        "language_core": { "status": "partial", "evidence": "tests/conformance/threeengines_test.go", "limitations": "The LLVM emitter is the AOT backend's code generator and matches both Go engines on all 268 non-error corpus programs, including closures with mutable captures, function values, reactive primitives and inlined modules. Expected-error programs are checked by the error-model suite; component UI lowering remains outside the corpus." }
       }
     }
   },

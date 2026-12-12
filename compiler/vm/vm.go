@@ -2336,6 +2336,19 @@ func isTruthy(obj object.Object) bool {
 		return false
 	case *object.Integer:
 		return value.Value != 0
+		// Mirrors the evaluator's copy exactly: SEMANTICS.md §4.1 makes a
+		// non-empty string truthy (so an empty one is falsy), and the C
+		// runtime's nil_truthy makes empty containers and 0.0/NaN falsy.
+		// `&&`/`||` on Any-typed operands reach this, so the two copies
+		// disagreeing is a wrong answer, not a style difference.
+	case *object.Float:
+		return value.Value != 0 && value.Value == value.Value
+	case *object.String:
+		return len(value.Value) > 0
+	case *object.Array:
+		return value.Len() > 0
+	case *object.Hash:
+		return value.Len() > 0
 	default:
 		return true
 	}

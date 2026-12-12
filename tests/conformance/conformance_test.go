@@ -2280,6 +2280,58 @@ var conformanceCases = []ConformanceCase{
 			`,
 		Expected: int64(4),
 	},
+	{
+		// Truthiness through `&&` on Any operands: SEMANTICS §4.1 makes a
+		// non-empty string truthy (so an empty one is falsy), and the C
+		// runtime makes empty containers and 0.0 falsy. The Go engines once
+		// answered true for all four.
+		Name:     "Empty String Is Falsy In Logical And",
+		Source:   `let a = ""; a && true;`,
+		Expected: false,
+	},
+	{
+		Name:     "Zero Float Is Falsy In Logical And",
+		Source:   `let a = 0.0; a && true;`,
+		Expected: false,
+	},
+	{
+		Name:     "Empty Array Is Falsy In Logical And",
+		Source:   `let a = []; a && true;`,
+		Expected: false,
+	},
+	{
+		Name:     "Empty Hash Is Falsy In Logical And",
+		Source:   `let a = {}; a && true;`,
+		Expected: false,
+	},
+	{
+		Name:     "Non Empty String Is Truthy In Logical And",
+		Source:   `let a = "x"; a && true;`,
+		Expected: true,
+	},
+	{
+		// SEMANTICS §5.1: float division by zero is IEEE-754, not an error.
+		Name:     "Float Division By Zero Is Infinity",
+		Source:   `1.0 / 0.0;`,
+		Expected: math.Inf(1),
+	},
+	{
+		Name:     "Float Remainder",
+		Source:   `5.5 % 2.0;`,
+		Expected: float64(1.5),
+	},
+	{
+		// SEMANTICS §5.2: integer overflow wraps, including the one quotient
+		// whose computation traps a hardware divide.
+		Name:     "Integer Min Divide Minus One Wraps",
+		Source:   `let m = -9223372036854775807 - 1; m / -1;`,
+		Expected: int64(math.MinInt64),
+	},
+	{
+		Name:     "Integer Min Modulo Minus One Is Zero",
+		Source:   `let m = -9223372036854775807 - 1; m % -1;`,
+		Expected: int64(0),
+	},
 }
 
 // TestDualEngineConformance runs every case through the interpreter and the virtual
@@ -2601,6 +2653,15 @@ func valuesEqual(a, b any) bool {
 	}
 	if fa, ok := a.(float64); ok {
 		if fb, ok := b.(float64); ok {
+			// |Inf - Inf| is NaN, which is not < 1e-9, so infinities (and
+			// NaN) need their own answer before the tolerance check.
+			if math.IsInf(fa, 0) || math.IsInf(fb, 0) {
+				return math.IsInf(fa, 0) && math.IsInf(fb, 0) &&
+					math.Signbit(fa) == math.Signbit(fb)
+			}
+			if math.IsNaN(fa) || math.IsNaN(fb) {
+				return math.IsNaN(fa) && math.IsNaN(fb)
+			}
 			return math.Abs(fa-fb) < 1e-9
 		}
 	}
