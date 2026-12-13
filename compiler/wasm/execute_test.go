@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // nodePath returns the Node executable, or skips the test. Node is the
@@ -69,6 +70,25 @@ try {
 		return "", fmt.Errorf("runner produced %q", text)
 	}
 	return strings.TrimPrefix(text, "NILRESULT:"), nil
+}
+
+// TestWasmSleepIsVirtual proves sleep advances the host's virtual clock
+// instead of blocking: elapsed virtual time is observed through time(),
+// and the wall-clock duration of the run stays well under the slept
+// amount (a real 2500ms sleep cannot pass this on any machine).
+func TestWasmSleepIsVirtual(t *testing.T) {
+	node := nodePath(t)
+	start := time.Now()
+	got, err := runWASM(t, node, `let t0 = time(); sleep(2500); (time() - t0) >= 2;`)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if got != "true" {
+		t.Fatalf("virtual elapsed check: got %q, want true", got)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("sleep blocked for %v; the virtual clock must not wait", elapsed)
+	}
 }
 
 // TestWasmExecution proves the emitted module and the host runtime agree on

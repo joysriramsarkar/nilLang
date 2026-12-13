@@ -897,12 +897,42 @@
         throw new Error(
           args.length ? inspect(args[0]) : "reached code that was expected to be unreachable",
         );
-      case "time":
-        return wordOfInt(BigInt(Date.now()));
+      case "time": {
+        // Whole seconds, as every other engine's time() answers. Once
+        // sleep() has been called the clock is the virtual one (below);
+        // before that it is the real clock.
+        var nowMs =
+          this._virtualNowMs !== null && this._virtualNowMs !== undefined
+            ? this._virtualNowMs
+            : Date.now();
+        return wordOfInt(BigInt(Math.floor(nowMs / 1000)));
+      }
       case "random":
         return wordOfFloat(Math.random());
-      case "sleep":
-        throw new Error("sleep is not available in the WASM host: the host cannot block");
+      case "sleep": {
+        // A single-threaded host cannot block, so sleep advances a virtual
+        // clock instead of waiting: time() then reads virtual time and a
+        // program measuring elapsed time observes the slept duration,
+        // deterministically and without stalling the page. Validation and
+        // messages match the canonical builtin.
+        var millis = intValueOf(args[0]);
+        if (millis === null) {
+          throw new Error(
+            "sleep expects integer milliseconds, got " + engineTypeName(args[0]),
+          );
+        }
+        if (millis < 0n) {
+          throw new Error(
+            "sleep expects non-negative milliseconds, got " + millis.toString(),
+          );
+        }
+        var base =
+          this._virtualNowMs !== null && this._virtualNowMs !== undefined
+            ? this._virtualNowMs
+            : Date.now();
+        this._virtualNowMs = base + Number(millis);
+        return NIL;
+      }
       case "signal":
         return ptr({ k: "signal", v: args[0], version: 0n });
       case "sget": {
@@ -1022,6 +1052,7 @@
     _canvas: null,
     _ctx: null,
     _logLines: [],
+    _virtualNowMs: null,
     _strings: new Map(),
 
     /* -- module plumbing ------------------------------------------- */
@@ -1034,6 +1065,7 @@
       var mem = instance && instance.exports && instance.exports.memory;
       this._memory = mem || null;
       this._strings = new Map();
+      this._virtualNowMs = null;
       _heap = [undefined];
       if (instance && instance.exports && instance.exports.__nil_abi) {
         var abi = Number(instance.exports.__nil_abi());

@@ -100,8 +100,12 @@ engines: `len`, `first`, `last`, `rest`, `push`, `append`, `reverse`, `sort`,
 `reactiveArray`, `ra_push`, `ra_len`, `ra_get`, `ra_set`, `batch_begin`,
 `batch_end`.
 
-`sleep` is present but refuses: a WASM host cannot block its thread. Use the
-host's timer bridge (`NilRuntime.delay`) from a future `task` lowering.
+`sleep` advances a virtual clock instead of blocking — a single-threaded
+host cannot wait without stalling the page. Once `sleep` has been called,
+`time()` reads that virtual clock (whole seconds, as in every engine), so a
+program measuring elapsed time observes the slept duration
+deterministically. For real asynchronous waiting, host code uses the timer
+bridge (`NilRuntime.delay`) outside the module.
 
 ## 5. Control flow
 
@@ -144,7 +148,8 @@ machine without a WASM host still builds the project.
 - Components and the declarative UI pipeline are outside the corpus.
 - FFI crossings are not part of the WASM ABI; a WASM module cannot call C.
 - The host heap is an arena, not a collected heap.
-- `sleep` refuses rather than pretending to block.
+- `sleep` is virtual (see §4): it advances the host clock rather than
+  blocking the thread, and `time()` follows it once called.
 - Call depth is capped at 1024 frames, as in every other engine: each
   emitted function increments a module counter on entry and decrements it
   on return, and crossing the limit panics with
