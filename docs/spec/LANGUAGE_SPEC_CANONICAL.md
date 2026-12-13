@@ -1,6 +1,6 @@
 # NilLang Canonical Language Specification
 
-**Version:** 1.0.4-draft
+**Version:** 1.0.5-draft
 **Status:** Compatibility Matrix Reference
 **Purpose:** Authoritative cross-implementation compatibility reference
 
@@ -39,9 +39,9 @@ and `onuronOS/runtime/nillang/README.md` for the maturity discussion.
 There is one canonical grammar, and it is the Go implementation's. Two
 spellings in the wild are not it:
 
-- The function keyword is **`fn`**. The Rust subset runtime accepts `func`;
-  `func` is that runtime's dialect word, not a second canonical spelling. A
-  portable program writes `fn`.
+- The function keyword is **`fn`**. The Rust subset runtime accepts `fn` and,
+  for existing packages, its legacy `func` spelling as an alias. A portable
+  program writes `fn`.
 - `for <name> in <expr> { ... }` and the ternary `<cond> ? <a> : <b>` are
   canonical (Go ✅ in §4). A runtime that cannot execute them must refuse them
   **by name** — a parse error that names the construct — and must not parse-and-
@@ -138,9 +138,9 @@ Two resource rules are part of the subset, in every canonical engine:
 | `if` / `else if` / `else` | ✅ | ⚠️ | ✅ | |
 | `while` loop | ✅ | ⚠️ | ✅ | |
 | `while let` | ✅ | ❌ | ❌ | |
-| `for` loop (range) | ✅ | ❌ | ❌ | alap: no range syntax |
-| `for` loop (array) | ✅ | ❌ | ✅ | |
-| `for` loop (string) | ✅ | ❌ | ✅ | |
+| `for` loop (range) | ✅ | ⚠️ | ❌ | Rust: desugared to `while`, inclusive form included; alap: no range syntax |
+| `for` loop (array) | ✅ | ❌ | ✅ | Rust: no array values yet; refused by name at run time |
+| `for` loop (string) | ✅ | ⚠️ | ✅ | Rust: characters by index |
 | C-style `for (;;)` | ✅ | ❌ | ✅ | |
 | `break` | ✅ | ⚠️ | ✅ | |
 | `continue` | ✅ | ⚠️ | ✅ | |
@@ -148,7 +148,7 @@ Two resource rules are part of the subset, in every canonical engine:
 | Match guards | ✅ | ❌ | ❌ | |
 | Match or-patterns `\|` | ✅ | ❌ | ❌ | |
 | Match exhaustiveness | ✅ | ❌ | ❌ | |
-| Ternary `?:` | ✅ | ❌ | ✅ | |
+| Ternary `?:` | ✅ | ✅ | ✅ | Rust: only the taken arm evaluates |
 
 ---
 
@@ -156,7 +156,7 @@ Two resource rules are part of the subset, in every canonical engine:
 
 | Feature | Go | Rust | alap | Notes |
 |---------|-----|------|------|-------|
-| `fn` declaration | ✅ | ⚠️ | ✅ | Rust keyword is `func` (non-canonical, §1a); alap keyword is `function` |
+| `fn` declaration | ✅ | ✅ | ✅ | Rust accepts canonical `fn` and legacy `func` (§1a); alap keyword is `function` |
 | Anonymous functions | ✅ | ❌ | ✅ | |
 | Closures | ✅ | ❌ | ❌ | alap: capture set never populated |
 | Recursion | ✅ | ⚠️ | ✅ | |
@@ -327,14 +327,18 @@ README and parser/VM source:
 - ✅ Basic VM for app/state management, struct/app/component definitions
 - ✅ Scalar expressions (`Str`/`Int`/`Bool` values only), `if`/`else`, `while`
   with `break`/`continue`, block-scoped `let`, bounded statement budget
-- ✅ User functions — spelled `func` there, not canonical `fn` (§1a)
+- ✅ User functions — canonical `fn` accepted, legacy `func` kept as an
+  alias (§1a); ternary expressions with lazy arms
 - ✅ `@Native` capability declarations, honoured only with a granted capability
   and a registered host binding
 - ⚠️ Scene rendering — XML strings only, no render pipeline
-- ❌ No `fn` keyword, no ternary `?:`, no `for ... in`
+- ⚠️ `for ... in` iterates ranges and strings only (desugared to `while`);
+  iterating anything else is refused by name at run time
 - ❌ No array/hash values, no indexing or member access, no nested mutation —
-  so the Level-1 reference program (`cart_engine.nil`) cannot run there yet
-- ❌ No string interpolation, no modules linking, no `Result`/`Option`
+  so the Level-1 reference program (`cart_engine.nil`) cannot run there yet.
+  Array/hash literals, indexing, member access and string interpolation are
+  refused by name at parse time
+- ❌ No modules linking, no `Result`/`Option`
 - ❌ No standard library beyond `len/int/str/upper/lower/now` on scalars;
   `push` and the collection/string helpers do not exist
 
@@ -370,3 +374,4 @@ See `alap-framework/RELATIONSHIP.md` for details.
 | 1.0.2-draft | 2026-12-12 | Added the dialect rule and Level-1 portable subset (§1a) with `tests/crossruntime/programs/cart_engine.nil` as the four-engine reference program; re-verified the Rust column against `onuronOS/runtime/nillang` (scalar values, `func` spelling, `if`/`while`/locals/`@Native` present; `fn`, ternary, `for`, arrays/hashes absent); recorded that the Go implementation now has a fourth engine (WASM, 259/259 corpus programs) |
 | 1.0.3-draft | 2026-12-12 | Engine-divergence fixes from a four-engine probe: Go truthiness aligned with SEMANTICS §4.1 and the C runtime (empty string/container and 0.0 falsy through `&&`/`||`), C float division by zero made IEEE-754 (§5.1) and float remainder implemented, INT64_MIN/-1 answered instead of trapping, WASM infinity rendering aligned to Go %g spelling, AOT wiring for upper/lower/append/trim builtins whose C functions already existed; nine corpus cases added (268 non-error programs) |
 | 1.0.4-draft | 2026-12-12 | Two resource/key decisions applied in every engine: hash keys restricted to Int/Bool/String (construction and indexing refuse other kinds by name in the C runtime and the WASM host, matching canonical Go; `get`/`hasKey` answer absent), store keys enforced STRING, and the 1024-frame call-depth limit given guards in AOT and WASM so overflow is `call frame depth exceeded` everywhere instead of a host stack crash. Pinned by `tests/conformance/limits_test.go` (270 non-error corpus programs) |
+| 1.0.5-draft | 2026-12-13 | Rust subset runtime aligned where its value model allows, verified in `onuronOS/runtime/nillang`: canonical `fn` accepted beside legacy `func`, ternary expressions with lazy arms, and `for` over ranges/strings desugared to `while` (arrays refused by name). Array/hash literals, indexing, member access and string interpolation are parse-time refusals naming the construct. The cart reference program still cannot run there — arrays and hashes remain the gap — and bytecode moves to v2 with v1 still loadable |
