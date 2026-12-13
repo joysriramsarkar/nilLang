@@ -16,6 +16,12 @@ import (
 type dapClient struct {
 	conn net.Conn
 	r    *bufio.Reader
+	// events buffers every event read while waiting for something else.
+	// The adapter emits entry/exception stops from its VM goroutine, so an
+	// event can arrive before the response the test is waiting for; dropping
+	// it here made the following waitForEvent block until the read deadline
+	// (the full-suite flake: standalone the ordering happened to line up).
+	events []map[string]any
 }
 
 func dialDAP(t *testing.T, sourceFile, source string) *dapClient {
@@ -135,6 +141,7 @@ func (c *dapClient) waitForResponse(t *testing.T, reqSeq int) (map[string]any, [
 		m := c.read(t)
 		if m["type"] == "event" {
 			events = append(events, m)
+			c.events = append(c.events, m)
 			continue
 		}
 		if m["type"] == "response" && int(m["request_seq"].(float64)) == reqSeq {
@@ -147,10 +154,19 @@ func (c *dapClient) waitForResponse(t *testing.T, reqSeq int) (map[string]any, [
 
 func (c *dapClient) waitForEvent(t *testing.T, name string) map[string]any {
 	t.Helper()
+	for i, ev := range c.events {
+		if ev["event"] == name {
+			c.events = append(c.events[:i], c.events[i+1:]...)
+			return ev
+		}
+	}
 	for i := 0; i < 50; i++ {
 		m := c.read(t)
-		if m["type"] == "event" && m["event"] == name {
-			return m
+		if m["type"] == "event" {
+			if m["event"] == name {
+				return m
+			}
+			c.events = append(c.events, m)
 		}
 	}
 	t.Fatalf("event %q not seen", name)
