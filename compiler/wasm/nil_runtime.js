@@ -1604,6 +1604,16 @@
       case "batch_begin":
       case "batch_end":
         return NIL;
+      case "cancel": {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_FUTURE) {
+          throw new Error(
+            "argument to `cancel` must be a future, got " +
+              engineTypeName(args[0]),
+          );
+        }
+        hStoreI64(addrOf(args[0]) + 24, 1n);
+        return NIL;
+      }
       default:
         throw new Error("unimplemented builtin: " + name);
     }
@@ -1848,8 +1858,9 @@
           // carries its value. See CONCURRENCY.md for the scheduling note
           // this implies for compiled engines.
           var result = invokeClosure(closure, ptrWord(allocArrayObject(K_ARR, 0)));
-          var addr = allocObject(K_FUTURE, 0, 8);
+          var addr = allocObject(K_FUTURE, 0, 16);
           hStoreI64(addr + 16, result);
+          hStoreI64(addr + 24, 0n);
           return ptrWord(addr);
         },
         nil_await: function (future) {
@@ -1857,6 +1868,9 @@
             throw new Error(
               "cannot await non-future value: " + typeName(future),
             );
+          }
+          if (hLoadI64(addrOf(future) + 24) !== 0n) {
+            throw new Error("task cancelled");
           }
           return hLoadI64(addrOf(future) + 16);
         },

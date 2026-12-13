@@ -1020,6 +1020,7 @@ var runtimeFunctions = []runtimeFunction{
 	{Name: "nil_random", Result: "i64", Params: ""},
 	{Name: "nil_task_new", Result: "i64", Params: "i64"},
 	{Name: "nil_await", Result: "i64", Params: "i64"},
+	{Name: "nil_cancel", Result: "i64", Params: "i64"},
 	{Name: "nil_string_concat", Result: "i64", Params: "i64, i64"},
 	{Name: "nil_int_new", Result: "i64", Params: "i64"},
 	{Name: "nil_float_new", Result: "i64", Params: "double"},

@@ -34,8 +34,13 @@ Two observable consequences, stated rather than hidden:
   receiving while the creator sends) belong to the Go engines; the compiled
   engines have no channels.
 - **Fault timing:** a faulting body stops the compiled program at creation
-  instead of faulting the future at `await`, and `cancel()` has no compiled
-  lowering. Fault isolation as described in §3.1 is a Go-engine guarantee.
+  instead of faulting the future at `await`. Fault isolation as described
+  in §3.1 is a Go-engine guarantee.
+- **Cancellation:** `cancel(f)` marks the future; a later `await` reports
+  `TaskCancelled` (`task cancelled`) instead of the settled value. The body
+  has already run to completion by then in compiled engines, so its side
+  effects stand — cancellation there is deterministic (the mark always
+  wins), where the Go engines race it against completion.
 
 Value semantics for tasks that complete normally — captures, nested tasks,
 repeated `await` — are identical across engines and pinned by corpus cases.

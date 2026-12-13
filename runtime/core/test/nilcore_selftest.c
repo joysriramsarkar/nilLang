@@ -650,6 +650,9 @@ static void test_calls(void) {
             nil_int_value(nil_await(future)), 0);
   check_int("awaiting twice reads the same value", nil_int_value(nil_await(future)), 0);
   check_text("a future renders as its value", future, "0");
+  check("cancel answers nil", nil_cancel(future) == NIL_TAG_NIL);
+  check("cancel marks the future",
+        ((NilFuture *)nil_object_header(future))->cancelled == 1);
 }
 /* ── Allocation ───────────────────────────────────────────────────────── */
 

@@ -901,11 +901,15 @@ NilValue nil_task_new(NilValue closure) {
     return NIL_TAG_NIL;
   }
   future->value = result;
+  future->cancelled = 0;
   return nil_object_pointer(future);
 }
 
 /* nil_await reads a future's settled value. Awaiting a non-future is the
- * evaluator's "cannot await non-future value" error. */
+ * evaluator's "cannot await non-future value" error. A cancelled future
+ * reports the canonical TaskCancelled message: in the compiled engines the
+ * body has already run to completion at creation, so cancellation cannot
+ * stop it — it marks the future, and await observes the mark. */
 NilValue nil_await(NilValue future) {
   if (nil_object_kind(future) != NIL_OBJ_FUTURE) {
     char message[96];
@@ -913,7 +917,26 @@ NilValue nil_await(NilValue future) {
              nil_type_name(future));
     nil_panic(NIL_ERR_TYPE, message);
   }
-  return ((NilFuture *)nil_object_header(future))->value;
+  NilFuture *settled = (NilFuture *)nil_object_header(future);
+  if (settled->cancelled) {
+    nil_panic(NIL_ERR_INTERNAL, "task cancelled");
+  }
+  return settled->value;
+}
+
+/* nil_cancel marks a future cancelled and answers null, as the canonical
+ * builtin does. Cancelling a settled future is not an error — awaiting it
+ * afterwards reports the cancellation. */
+NilValue nil_cancel(NilValue future) {
+  if (nil_object_kind(future) != NIL_OBJ_FUTURE) {
+    NilString *name = (NilString *)nil_object_header(nil_type_of(future));
+    char message[96];
+    snprintf(message, sizeof(message), "argument to `cancel` must be a future, got %s",
+             name == NULL ? "object" : name->data);
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  ((NilFuture *)nil_object_header(future))->cancelled = 1;
+  return NIL_TAG_NIL;
 }
 
 /* ── Raw allocation ───────────────────────────────────────────────────── */

@@ -149,6 +149,18 @@ func TestHashKeyRefusalsAcrossCompiledEngines(t *testing.T) {
 	}
 }
 
+// TestCancelAwaitAcrossCompiledEngines pins the compiled cancellation
+// protocol: the body has already settled eagerly, so cancel marks the
+// future and await reports the cancellation. (The Go engines race the
+// same program against task completion, so this is asserted only where
+// the outcome is deterministic.)
+func TestCancelAwaitAcrossCompiledEngines(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiled-engine limits build binaries per case")
+	}
+	refusedByCompiledEngines(t, `let f = task { return 7; }; cancel(f); await f;`, "task cancelled")
+}
+
 func TestCallDepthLimitAcrossCompiledEngines(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compiled-engine limits build binaries per case")

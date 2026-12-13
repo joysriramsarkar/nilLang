@@ -166,7 +166,7 @@ machine without a WASM host still builds the project.
 
 ## 9. Known limits
 
-- `task` bodies evaluate eagerly at creation and carry their settled value in a future (ABI v2); see `CONCURRENCY.md` for the scheduling and fault-timing differences from the Go engines. `cancel()` is not lowered.
+- `task` bodies evaluate eagerly at creation and carry their settled value in a future (ABI v2); `cancel(f)` marks the future and a later `await` reports `task cancelled`. See `CONCURRENCY.md` for the scheduling and fault-timing differences from the Go engines.
 - Components and the declarative UI pipeline are outside the corpus.
 - FFI crossings are not part of the WASM ABI; a WASM module cannot call C.
 - The heap is collected at block-boundary safe points (§1), so allocation

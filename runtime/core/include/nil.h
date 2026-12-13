@@ -206,6 +206,7 @@ typedef struct NilReactiveSignal {
 typedef struct NilFuture {
   NilObject header;
   NilValue value;
+  int64_t cancelled;
 } NilFuture;
 
 /* A growable byte buffer, used to build a string without knowing its length
@@ -462,6 +463,7 @@ NilValue nil_closure_capture(NilValue closure, int64_t index);
 NilValue nil_call(NilValue callee, NilValue args);
 NilValue nil_task_new(NilValue closure);
 NilValue nil_await(NilValue future);
+NilValue nil_cancel(NilValue future);
 
 NilValue nil_cell_new(NilValue value);
 NilValue nil_cell_box(NilValue value);

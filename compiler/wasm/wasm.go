@@ -1320,7 +1320,7 @@ var knownBuiltins = map[string]bool{
 	"Some": true, "None": true, "Ok": true, "Err": true,
 	"print": true, "println": true, "puts": true, "unreachable": true,
 	"time": true, "random": true, "sleep": true,
-	"signal": true, "sget": true, "sset": true, "sver": true,
+	"signal": true, "sget": true, "sset": true, "sver": true, "cancel": true,
 	"store": true, "store_get": true, "store_set": true,
 	"reactiveArray": true, "ra_push": true, "ra_len": true,
 	"ra_get": true, "ra_set": true, "batch_begin": true, "batch_end": true,
