@@ -38,6 +38,7 @@ package lower
 
 import (
 	"fmt"
+	"reflect"
 
 	"github.com/joysriramsarkar/nilLang/compiler/ast"
 	"github.com/joysriramsarkar/nilLang/compiler/token"
@@ -609,8 +610,11 @@ func (l *lowerer) forStatement(node *ast.ForStatement) (ast.Statement, error) {
 	}
 
 	tok := node.Token
-	collection := l.identifier(tok, l.unique("coll"))
-	cursor := l.identifier(tok, l.unique("i"))
+	// Synthetic identifiers carry the span of what they stand for: the
+	// collection is the iterable, the cursor is the loop variable.
+	iterableTok := tokenOr(node.Iterable, tok)
+	collection := l.identifier(iterableTok, l.unique("coll"))
+	cursor := l.identifier(tokenOr(node.Value, tok), l.unique("i"))
 
 	setup := []ast.Statement{
 		&ast.LetStatement{Token: tok, Name: collection, Value: node.Iterable},
@@ -622,7 +626,7 @@ func (l *lowerer) forStatement(node *ast.ForStatement) (ast.Statement, error) {
 	}
 
 	// while (__nil_i < len(__nil_coll))
-	condition := l.lessThan(tok, cursor, l.len(tok, collection))
+	condition := l.lessThan(iterableTok, cursor, l.len(iterableTok, collection))
 
 	// The parser sets Key and Value to the same identifier for the
 	// single-variable form, so identity of the two names is what distinguishes
@@ -639,7 +643,7 @@ func (l *lowerer) forStatement(node *ast.ForStatement) (ast.Statement, error) {
 		bindings = append(bindings, &ast.LetStatement{
 			Token: tok,
 			Name:  node.Value,
-			Value: l.index(tok, collection, cursor),
+			Value: l.index(iterableTok, collection, cursor),
 		})
 	}
 
@@ -656,10 +660,11 @@ func (l *lowerer) forStatement(node *ast.ForStatement) (ast.Statement, error) {
 func (l *lowerer) rangeForStatement(node *ast.ForStatement, re *ast.RangeExpression) (ast.Statement, error) {
 	tok := node.Token
 
-	start := l.identifier(tok, l.unique("start"))
-	end := l.identifier(tok, l.unique("end"))
-	step := l.identifier(tok, l.unique("step"))
-	cursor := l.identifier(tok, l.unique("i"))
+	rangeTok := tokenOr(re, tok)
+	start := l.identifier(tokenOr(re.Start, tok), l.unique("start"))
+	end := l.identifier(tokenOr(re.End, tok), l.unique("end"))
+	step := l.identifier(rangeTok, l.unique("step"))
+	cursor := l.identifier(tokenOr(node.Value, tok), l.unique("i"))
 
 	setup := []ast.Statement{
 		&ast.LetStatement{Token: tok, Name: start, Value: re.Start},
@@ -668,25 +673,25 @@ func (l *lowerer) rangeForStatement(node *ast.ForStatement, re *ast.RangeExpress
 		&ast.LetStatement{
 			Token: tok,
 			Name:  step,
-			Value: l.ifElse(tok,
-				l.greaterOrEqual(tok, end, start),
-				one(tok),
-				&ast.IntegerLiteral{Token: tok, Value: -1}),
+			Value: l.ifElse(rangeTok,
+				l.greaterOrEqual(rangeTok, end, start),
+				one(rangeTok),
+				&ast.IntegerLiteral{Token: rangeTok, Value: -1}),
 		},
 		&ast.LetStatement{Token: tok, Name: cursor, Value: start},
 	}
 
 	var ascending, descending ast.Expression
 	if re.Inclusive {
-		ascending = l.lessOrEqual(tok, cursor, end)
-		descending = l.greaterOrEqual(tok, cursor, end)
+		ascending = l.lessOrEqual(rangeTok, cursor, end)
+		descending = l.greaterOrEqual(rangeTok, cursor, end)
 	} else {
-		ascending = l.lessThan(tok, cursor, end)
-		descending = l.greaterThan(tok, cursor, end)
+		ascending = l.lessThan(rangeTok, cursor, end)
+		descending = l.greaterThan(rangeTok, cursor, end)
 	}
 
 	// while (__nil_step == 1 ? ascending : descending)
-	condition := l.ifElse(tok, l.equal(tok, step, one(tok)), ascending, descending)
+	condition := l.ifElse(rangeTok, l.equal(rangeTok, step, one(rangeTok)), ascending, descending)
 
 	// A range has no index, so only the value is bound.
 	var bindings []ast.Statement
@@ -789,6 +794,44 @@ func (l *lowerer) unique(suffix string) string {
 
 func (l *lowerer) identifier(tok token.Token, name string) *ast.Identifier {
 	return &ast.Identifier{Token: tok, Value: name}
+}
+
+// tokenOf reads the token a node carries, or the zero token when the node
+// has none. Synthetic nodes take their span from the source subexpression
+// they stand for (the iterable, a range bound, the loop variable) rather
+// than from the enclosing statement, so diagnostics and debugger positions
+// for lowered constructs land on the code the programmer wrote. Reflection
+// is used for the same reason as in the HIR lowerer: every AST node has a
+// Token field but no interface method for it.
+func tokenOf(expr ast.Expression) token.Token {
+	if expr == nil {
+		return token.Token{}
+	}
+	v := reflect.ValueOf(expr)
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return token.Token{}
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return token.Token{}
+	}
+	field := v.FieldByName("Token")
+	if !field.IsValid() || field.Type() != reflect.TypeOf(token.Token{}) {
+		return token.Token{}
+	}
+	tok, _ := field.Interface().(token.Token)
+	return tok
+}
+
+// tokenOr falls back to the enclosing statement's token when a
+// subexpression carries none of its own.
+func tokenOr(expr ast.Expression, fallback token.Token) token.Token {
+	if tok := tokenOf(expr); tok.Line != 0 {
+		return tok
+	}
+	return fallback
 }
 
 func one(tok token.Token) ast.Expression {

@@ -170,7 +170,15 @@ func spanOfExpression(expr ast.Expression) ast.Span {
 	if column.IsValid() && column.CanInt() {
 		startColumn = int(column.Int())
 	}
-	return ast.Span{StartLine: startLine, StartColumn: startColumn, EndLine: startLine, EndColumn: startColumn}
+	endColumn := startColumn
+	// An identifier's fallback span covers its name: the token is the whole
+	// name, so the exclusive end is start plus its rune count. Composite
+	// synthesized nodes keep the zero-width span at their token rather than
+	// guessing an end the token does not carry.
+	if ident, ok := expr.(*ast.Identifier); ok {
+		endColumn += len([]rune(ident.Value))
+	}
+	return ast.Span{StartLine: startLine, StartColumn: startColumn, EndLine: startLine, EndColumn: endColumn}
 }
 
 // astStatementLine reads the line a statement's token carries.

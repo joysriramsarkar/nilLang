@@ -40,7 +40,7 @@ func (l *lowerer) coalesce(node *ast.CoalesceExpression) (ast.Expression, error)
 	}
 
 	tok := node.Token
-	subject := l.identifier(tok, l.unique("value"))
+	subject := l.identifier(tokenOr(node.Left, tok), l.unique("value"))
 
 	loweredLeft, err := l.expression(node.Left)
 	if err != nil {
@@ -129,7 +129,7 @@ func (l *lowerer) guardChain(tok token.Token, whole ast.Expression, safe *ast.Sa
 		return nil, false, nil
 	}
 
-	local := l.identifier(tok, l.unique("recv"))
+	local := l.identifier(tokenOr(safe.Left, tok), l.unique("recv"))
 
 	loweredReceiver, err := l.expression(safe.Left)
 	if err != nil {
@@ -186,7 +186,7 @@ func (l *lowerer) safeAccessCall(node *ast.CallExpression, access *ast.SafeAcces
 // call the trait method: the node this pass constructs is new, so a lookup on it
 // would find nothing and the call would fall back to a field access on a hash.
 func (l *lowerer) safeAccessBody(callee ast.Expression, tok token.Token, receiver ast.Expression, member *ast.Identifier, args []ast.Expression) (ast.Expression, error) {
-	subject := l.identifier(tok, l.unique("recv"))
+	subject := l.identifier(tokenOr(receiver, tok), l.unique("recv"))
 
 	loweredReceiver, err := l.expression(receiver)
 	if err != nil {

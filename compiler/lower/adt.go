@@ -140,7 +140,7 @@ func (l *lowerer) matchExpression(node *ast.MatchExpression) (ast.Expression, er
 	}
 
 	tok := node.Token
-	subject := l.identifier(tok, l.unique("subject"))
+	subject := l.identifier(tokenOr(node.Subject, tok), l.unique("subject"))
 
 	// The subject is lowered like any other expression, so `match Circle(7)`
 	// builds the enum value rather than trying to call a name that is not a
