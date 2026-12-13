@@ -235,6 +235,59 @@ static void test_strings(void) {
   check_text("lower", nil_string_to_lower(nil_string_lit("AbC", 3)), "abc");
   check_text("trim", nil_string_trim(nil_string_lit("  ab \t\n", 7)), "ab");
   check_text("trim of nothing to trim", nil_string_trim(nil_string_lit("ab", 2)), "ab");
+  check_text("trim with a cutset", nil_string_trim_cutset(nil_string_lit("xxabxx", 6),
+                                                        nil_string_lit("x", 1)),
+             "ab");
+  check_text("trim removes a byte-order mark", nil_string_trim(nil_string_lit("\xef\xbb\xbf" "ab", 5)),
+             "ab");
+  check_bool("contains renders its arguments", nil_string_contains(nil_string_lit("nilang", 6),
+                                                                     nil_string_lit("lang", 4)),
+             1);
+  check_bool("contains with an empty needle", nil_string_contains(nil_string_lit("ab", 2),
+                                                                     nil_string_lit("", 0)),
+             1);
+  check_bool("has prefix", nil_string_has_prefix(nil_string_lit("nilang", 6),
+                                                  nil_string_lit("nil", 3)),
+             1);
+  check_bool("has suffix", nil_string_has_suffix(nil_string_lit("nilang", 6),
+                                                  nil_string_lit("ang", 3)),
+             1);
+  check_bool("has suffix misses", nil_string_has_suffix(nil_string_lit("nilang", 6),
+                                                         nil_string_lit("xyz", 3)),
+             0);
+  check_text("replace all", nil_string_replace_all(nil_string_lit("a-b-c", 5),
+                                                   nil_string_lit("-", 1),
+                                                   nil_string_lit("+", 1)),
+             "a+b+c");
+  check_text("replace with an empty needle inserts between runes",
+             nil_string_replace_all(nil_string_lit("ab", 2), nil_string_lit("", 0),
+                                    nil_string_lit("-", 1)),
+             "-a-b-");
+  check_text("join renders its elements",
+             nil_string_join(nil_array_new(0), nil_string_lit("-", 1)), "");
+  {
+    NilValue joined = nil_push(nil_push(nil_array_new(0), nil_int_new(1)), nil_int_new(2));
+    check_text("join joins with the separator",
+               nil_string_join(joined, nil_string_lit("-", 1)), "1-2");
+    NilValue parts = nil_string_split(nil_string_lit("a,b,c", 5), nil_string_lit(",", 1));
+    check_int("split counts its segments", nil_array_len(parts), 3);
+    check_text("split segment", nil_array_get(parts, nil_int_new(1)), "b");
+    NilValue words = nil_string_split_default(nil_string_lit("a b", 3));
+    check_text("split default separator is a space", nil_array_get(words, nil_int_new(1)), "b");
+  }
+  check_text("int parses decimal", nil_to_int(nil_string_lit("42", 2)), "42");
+  check_text("int parses hex", nil_to_int(nil_string_lit("0x1F", 4)), "31");
+  check_text("int parses octal with a leading zero", nil_to_int(nil_string_lit("010", 3)), "8");
+  check_text("int truncates a float", nil_to_int(nil_float_new(1.9)), "1");
+  check_text("type names an integer", nil_type_of(nil_int_new(1)), "INTEGER");
+  check_text("type names a map HASH", nil_type_of(nil_map_new(0)), "HASH");
+  check_text("type names a signal HASH", nil_type_of(nil_signal(nil_int_new(1))), "HASH");
+  check_bool("assert passes", nil_assert1(NIL_TAG_TRUE), 1);
+  check_int("time is whole seconds", nil_int_value(nil_time_seconds()) > 0, 1);
+  {
+    double roll = nil_float_value(nil_random());
+    check_int("random is in [0, 1)", roll >= 0.0 && roll < 1.0, 1);
+  }
   check_text("char from an ASCII code", nil_char_from_int('x'), "x");
   check_text("char from a two-byte code", nil_char_from_int(0xE9), "é");
   check_text("char from a three-byte code", nil_char_from_int(0x4E2D), "中");
@@ -323,6 +376,21 @@ static void test_maps(void) {
   NilValue record = nil_map_new(4);
   nil_map_set(record, nil_string_lit("name", 4), nil_string_lit("nilang", 6));
   check_text("a member read", nil_get_field(record, nil_string_lit("name", 4)), "nilang");
+
+  /* `set` copies before writing: the argument keeps its entries, the result
+   * carries the new pair, and written order survives the clone. */
+  NilValue original = nil_map_new(4);
+  nil_map_set(original, nil_string_lit("a", 1), nil_int_new(1));
+  NilValue extended = nil_set(original, nil_string_lit("b", 1), nil_int_new(2));
+  check_int("set leaves the original unchanged", nil_map_len(original), 1);
+  check_int("set's result has the new pair", nil_map_len(extended), 2);
+  check_text("set's result reads the original pair",
+             nil_map_get(extended, nil_string_lit("a", 1)), "1");
+  check("checked get with an unhashable key is None",
+        nil_object_kind(nil_get(original, nil_float_new(1.5))) == NIL_OBJ_OPTIONAL &&
+            !((NilOptional *)nil_object_header(nil_get(original, nil_float_new(1.5))))->has_value);
+  check_bool("has_key with an unhashable key is false",
+             nil_has_key(original, NIL_TAG_NIL), 0);
 }
 /* ── Truthiness ───────────────────────────────────────────────────────── */
 

@@ -343,6 +343,149 @@ void nil_println(NilValue value) {
   free(buffer);
 }
 
+/* ── String/list builtins built on the renderer ───────────────────────── */
+
+static void builder_append(NilBuilder *builder, const char *text, size_t length);
+static void builder_append_value(NilBuilder *builder, NilValue value);
+
+/* nil_string_replace_all is `replace(s, old, new)`: strings.ReplaceAll over
+ * the rendered arguments, as the canonical builtin reads them through
+ * Inspect. An empty `old` inserts `new` at every rune boundary including
+ * both ends, which is ReplaceAll's rule for that case. The builder holds
+ * raw bytes, so no NilValue here needs pinning across allocations. */
+NilValue nil_string_replace_all(NilValue value, NilValue oldValue, NilValue newValue) {
+  NilString *s = (NilString *)nil_object_header(nil_to_str(value));
+  NilString *oldText = (NilString *)nil_object_header(nil_to_str(oldValue));
+  NilString *newText = (NilString *)nil_object_header(nil_to_str(newValue));
+  if (s == NULL || oldText == NULL || newText == NULL) {
+    return value;
+  }
+  NilBuilder *builder = nil_builder_new();
+  if (oldText->header.length == 0) {
+    builder_append(builder, newText->data, newText->header.length);
+    size_t offset = 0;
+    while (offset < s->header.length) {
+      size_t step = utf8_sequence_length(s->data + offset, s->header.length - offset);
+      builder_append(builder, s->data + offset, step);
+      builder_append(builder, newText->data, newText->header.length);
+      offset += step;
+    }
+  } else {
+    size_t last = 0;
+    size_t i = 0;
+    while (i + oldText->header.length <= s->header.length) {
+      if (memcmp(s->data + i, oldText->data, oldText->header.length) == 0) {
+        builder_append(builder, s->data + last, i - last);
+        builder_append(builder, newText->data, newText->header.length);
+        i += oldText->header.length;
+        last = i;
+      } else {
+        i++;
+      }
+    }
+    builder_append(builder, s->data + last, s->header.length - last);
+  }
+  return nil_builder_finish(builder);
+}
+
+/* split_rendered cuts a rendered string at every separator, the way
+ * strings.Split does: an empty separator cuts between runes, an empty
+ * string under a non-empty separator is one empty segment, and both empty
+ * is no segments. The result array is pinned across the segment
+ * allocations; the caller pins the rendered inputs the same way. */
+static NilValue split_rendered(NilString *s, const char *sep, size_t sepLength) {
+  size_t length = s->header.length;
+  size_t segments = 1;
+  if (sepLength == 0) {
+    segments = 0;
+    size_t offset = 0;
+    while (offset < length) {
+      offset += utf8_sequence_length(s->data + offset, length - offset);
+      segments++;
+    }
+  } else {
+    size_t i = 0;
+    while (i + sepLength <= length) {
+      if (memcmp(s->data + i, sep, sepLength) == 0) {
+        segments++;
+        i += sepLength;
+      } else {
+        i++;
+      }
+    }
+  }
+  NilValue result = nil_array_new((int64_t)segments);
+  NilArray *array = (NilArray *)nil_object_header(result);
+  nil_gc_pin(result);
+  size_t index = 0;
+  if (sepLength == 0) {
+    size_t offset = 0;
+    while (offset < length) {
+      size_t step = utf8_sequence_length(s->data + offset, length - offset);
+      array->data[index++] = nil_string_new(s->data + offset, step);
+      offset += step;
+    }
+  } else {
+    size_t last = 0;
+    size_t i = 0;
+    while (i + sepLength <= length) {
+      if (memcmp(s->data + i, sep, sepLength) == 0) {
+        array->data[index++] = nil_string_new(s->data + last, i - last);
+        i += sepLength;
+        last = i;
+      } else {
+        i++;
+      }
+    }
+    array->data[index++] = nil_string_new(s->data + last, length - last);
+  }
+  nil_gc_unpin_all();
+  return result;
+}
+
+/* nil_string_split is `split(s, sep)`; nil_string_split_default is the
+ * one-argument form, whose separator is a single space. */
+NilValue nil_string_split(NilValue value, NilValue sepValue) {
+  NilValue rendered = nil_to_str(value);
+  NilValue renderedSep = nil_to_str(sepValue);
+  NilString *s = (NilString *)nil_object_header(rendered);
+  NilString *sep = (NilString *)nil_object_header(renderedSep);
+  nil_gc_pin(rendered);
+  nil_gc_pin(renderedSep);
+  NilValue result = split_rendered(s, sep->data, sep->header.length);
+  nil_gc_unpin_all();
+  return result;
+}
+
+NilValue nil_string_split_default(NilValue value) {
+  NilValue rendered = nil_to_str(value);
+  NilString *s = (NilString *)nil_object_header(rendered);
+  nil_gc_pin(rendered);
+  NilValue result = split_rendered(s, " ", 1);
+  nil_gc_unpin_all();
+  return result;
+}
+
+/* nil_string_join is `join(list, sep)`: each element rendered as the
+ * canonical builtin renders it, joined by the rendered separator. */
+NilValue nil_string_join(NilValue array, NilValue sepValue) {
+  if (nil_object_kind(array) != NIL_OBJ_ARRAY) {
+    char message[96];
+    snprintf(message, sizeof(message), "first argument to `join` must be ARRAY, got %s",
+             nil_type_name(array));
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  NilArray *items = (NilArray *)nil_object_header(array);
+  NilBuilder *builder = nil_builder_new();
+  for (uint32_t i = 0; i < items->header.length; i++) {
+    if (i > 0) {
+      builder_append_value(builder, sepValue);
+    }
+    builder_append_value(builder, items->data[i]);
+  }
+  return nil_builder_finish(builder);
+}
+
 /* ── Interpolation ────────────────────────────────────────────────────── */
 
 /* A builder grows by doubling.

@@ -713,22 +713,376 @@ static NilValue convert_case(NilValue value, int upper) {
 NilValue nil_string_to_upper(NilValue value) { return convert_case(value, 1); }
 NilValue nil_string_to_lower(NilValue value) { return convert_case(value, 0); }
 
-NilValue nil_string_trim(NilValue value) {
+/* utf8_decode_rune decodes the character at `bytes` and reports its byte
+ * length through `length`, using utf8_sequence_length for the boundary. */
+static uint32_t utf8_decode_rune(const char *bytes, size_t remaining, size_t *length) {
+  *length = utf8_sequence_length(bytes, remaining);
+  unsigned char b0 = (unsigned char)bytes[0];
+  if (*length == 1) {
+    return b0;
+  }
+  if (*length == 2) {
+    return (uint32_t)(((b0 & 0x1F) << 6) | ((unsigned char)bytes[1] & 0x3F));
+  }
+  if (*length == 3) {
+    return (uint32_t)(((b0 & 0x0F) << 12) | (((unsigned char)bytes[1] & 0x3F) << 6) |
+                      ((unsigned char)bytes[2] & 0x3F));
+  }
+  return (uint32_t)(((b0 & 0x07) << 18) | (((unsigned char)bytes[1] & 0x3F) << 12) |
+                    (((unsigned char)bytes[2] & 0x3F) << 6) |
+                    ((unsigned char)bytes[3] & 0x3F));
+}
+
+static int rune_in_cutset(uint32_t rune, const uint32_t *cutset, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    if (cutset[i] == rune) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* trim_with_cutset is strings.Trim: runes in the cutset come off both ends.
+ * Rune boundaries are collected once, so the end scan is not quadratic. */
+static NilValue trim_with_cutset(NilValue value, const uint32_t *cutset, size_t cutsetCount) {
   NilString *string = string_of(value);
   if (string == NULL) {
     return value;
   }
-  uint32_t start = 0;
-  uint32_t end = string->header.length;
-  while (start < end && (string->data[start] == ' ' || string->data[start] == '\t' ||
-                         string->data[start] == '\n' || string->data[start] == '\r')) {
-    start++;
+  size_t length = string->header.length;
+  size_t *bounds = (size_t *)malloc((length + 1) * sizeof(size_t));
+  if (bounds == NULL) {
+    nil_panic(NIL_ERR_OOM, "out of memory trimming a string");
   }
-  while (end > start && (string->data[end - 1] == ' ' || string->data[end - 1] == '\t' ||
-                         string->data[end - 1] == '\n' || string->data[end - 1] == '\r')) {
-    end--;
+  size_t count = 0;
+  size_t offset = 0;
+  bounds[count++] = 0;
+  while (offset < length) {
+    size_t step = 0;
+    (void)utf8_decode_rune(string->data + offset, length - offset, &step);
+    offset += step;
+    bounds[count++] = offset;
   }
-  return nil_string_new(string->data + start, end - start);
+  size_t runes = count - 1;
+  size_t first = 0;
+  size_t last = runes;
+  while (first < last) {
+    size_t step = 0;
+    uint32_t rune = utf8_decode_rune(string->data + bounds[first],
+                                     length - bounds[first], &step);
+    if (!rune_in_cutset(rune, cutset, cutsetCount)) {
+      break;
+    }
+    first++;
+  }
+  while (last > first) {
+    size_t step = 0;
+    uint32_t rune = utf8_decode_rune(string->data + bounds[last - 1],
+                                     length - bounds[last - 1], &step);
+    if (!rune_in_cutset(rune, cutset, cutsetCount)) {
+      break;
+    }
+    last--;
+  }
+  NilValue result = nil_string_new(string->data + bounds[first],
+                                   bounds[last] - bounds[first]);
+  free(bounds);
+  return result;
+}
+
+NilValue nil_string_trim(NilValue value) {
+  /* The one-argument form's cutset, matching the evaluator's Trim call:
+   * whitespace plus the byte-order-mark rune. */
+  static const uint32_t whitespace[] = {' ', '\t', '\n', '\r', 0xFEFF};
+  return trim_with_cutset(value, whitespace, 5);
+}
+
+NilValue nil_string_trim_cutset(NilValue value, NilValue cutsetValue) {
+  NilValue rendered = nil_to_str(cutsetValue);
+  NilString *cutset = string_of(rendered);
+  if (cutset == NULL) {
+    return value;
+  }
+  size_t capacity = cutset->header.length + 1;
+  uint32_t *runes = (uint32_t *)malloc(capacity * sizeof(uint32_t));
+  if (runes == NULL) {
+    nil_panic(NIL_ERR_OOM, "out of memory trimming a string");
+  }
+  size_t count = 0;
+  size_t offset = 0;
+  while (offset < cutset->header.length) {
+    size_t step = 0;
+    runes[count++] = utf8_decode_rune(cutset->data + offset,
+                                      cutset->header.length - offset, &step);
+    offset += step;
+  }
+  nil_gc_pin(rendered);
+  NilValue result = trim_with_cutset(value, runes, count);
+  nil_gc_unpin_all();
+  free(runes);
+  return result;
+}
+
+/* `contains`/`hasPrefix`/`hasSuffix` read their arguments through Inspect in
+ * the canonical engines, so both sides are rendered here before comparing
+ * bytes. An empty needle is contained in, and is a prefix/suffix of, every
+ * string — which strings.Contains and friends guarantee. */
+NilValue nil_string_contains(NilValue haystack, NilValue needle) {
+  NilValue h = nil_to_str(haystack);
+  NilValue n = nil_to_str(needle);
+  NilString *needleString = string_of(n);
+  if (needleString != NULL && needleString->header.length == 0) {
+    return nil_bool_new(1);
+  }
+  return nil_bool_new(nil_string_find(h, n) >= 0);
+}
+
+NilValue nil_string_has_prefix(NilValue value, NilValue prefix) {
+  NilString *s = string_of(nil_to_str(value));
+  NilString *p = string_of(nil_to_str(prefix));
+  if (s == NULL || p == NULL || p->header.length > s->header.length) {
+    return nil_bool_new(0);
+  }
+  return nil_bool_new(memcmp(s->data, p->data, p->header.length) == 0);
+}
+
+NilValue nil_string_has_suffix(NilValue value, NilValue suffix) {
+  NilString *s = string_of(nil_to_str(value));
+  NilString *p = string_of(nil_to_str(suffix));
+  if (s == NULL || p == NULL || p->header.length > s->header.length) {
+    return nil_bool_new(0);
+  }
+  return nil_bool_new(memcmp(s->data + (s->header.length - p->header.length),
+                             p->data, p->header.length) == 0);
+}
+
+/* nil_to_int is the `int` builtin: integers pass through, floats truncate,
+ * strings parse with Go's ParseInt(s, 0, 64) rules — 0x/0o/0b prefixes, a
+ * leading 0 for octal, underscores between digits. Anything else, and any
+ * parse failure, is refused with the evaluator's message. */
+NilValue nil_to_int(NilValue value) {
+  if (nil_is_inline_int(value) || nil_is_int_box(value)) {
+    return value;
+  }
+  if (nil_is_float(value)) {
+    return nil_int_new((int64_t)nil_float_value(value));
+  }
+  NilString *string = string_of(value);
+  if (string == NULL) {
+    char message[96];
+    snprintf(message, sizeof(message), "argument to `int` not supported, got %s",
+             nil_type_name(value));
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  const char *text = string->data;
+  size_t length = string->header.length;
+  size_t i = 0;
+  int negative = 0;
+  if (i < length && (text[i] == '+' || text[i] == '-')) {
+    negative = text[i] == '-';
+    i++;
+  }
+  int base = 10;
+  int prefixed = 0;
+  if (i + 1 < length && text[i] == '0') {
+    char marker = text[i + 1];
+    if (marker == 'x' || marker == 'X') {
+      base = 16;
+      i += 2;
+      prefixed = 1;
+    } else if (marker == 'o' || marker == 'O') {
+      base = 8;
+      i += 2;
+      prefixed = 1;
+    } else if (marker == 'b' || marker == 'B') {
+      base = 2;
+      i += 2;
+      prefixed = 1;
+    } else {
+      base = 8;
+    }
+  }
+  uint64_t magnitude = 0;
+  int anyDigit = 0;
+  int overflow = 0;
+  int valid = 1;
+  for (; i < length; i++) {
+    char c = text[i];
+    if (c == '_') {
+      if (!anyDigit && !prefixed) {
+        valid = 0;
+      }
+      continue;
+    }
+    int digit;
+    if (c >= '0' && c <= '9') {
+      digit = c - '0';
+    } else if (c >= 'a' && c <= 'f') {
+      digit = c - 'a' + 10;
+    } else if (c >= 'A' && c <= 'F') {
+      digit = c - 'A' + 10;
+    } else {
+      valid = 0;
+      break;
+    }
+    if (digit >= base) {
+      valid = 0;
+      break;
+    }
+    anyDigit = 1;
+    if (magnitude > (UINT64_MAX - (uint64_t)digit) / (uint64_t)base) {
+      overflow = 1;
+    } else {
+      magnitude = magnitude * (uint64_t)base + (uint64_t)digit;
+    }
+  }
+  uint64_t limit = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+  if (!valid || !anyDigit || overflow || magnitude > limit) {
+    char message[512];
+    snprintf(message, sizeof(message), "could not parse \"%.*s\" as integer",
+             (int)(length > 400 ? 400 : length), text);
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  if (negative) {
+    return nil_int_new(magnitude == (uint64_t)INT64_MAX + 1u
+                           ? INT64_MIN
+                           : -(int64_t)magnitude);
+  }
+  return nil_int_new((int64_t)magnitude);
+}
+
+/* nil_type_of is the `type` builtin: the engine type names the canonical
+ * object model reports (INTEGER, HASH, ...), not this runtime's lowercase
+ * kind names. A reactive signal answers HASH because the canonical engines
+ * represent a signal handle as a hash; a captured closure answers CLOSURE
+ * where a plain function value answers FUNCTION. */
+NilValue nil_type_of(NilValue value) {
+  const char *name;
+  switch (value & NIL_TAG_MASK) {
+  case NIL_TAG_NIL:
+    name = "NULL";
+    break;
+  case NIL_TAG_FALSE:
+  case NIL_TAG_TRUE:
+    name = "BOOLEAN";
+    break;
+  case NIL_TAG_INT:
+    name = "INTEGER";
+    break;
+  default:
+    switch (nil_object_kind(value)) {
+    case NIL_OBJ_STRING:
+      name = "STRING";
+      break;
+    case NIL_OBJ_ARRAY:
+      name = "ARRAY";
+      break;
+    case NIL_OBJ_MAP:
+    case NIL_OBJ_SIGNAL:
+      name = "HASH";
+      break;
+    case NIL_OBJ_INTBOX:
+      name = "INTEGER";
+      break;
+    case NIL_OBJ_FLOATBOX:
+      name = "FLOAT";
+      break;
+    case NIL_OBJ_OPTIONAL:
+      name = "OPTIONAL";
+      break;
+    case NIL_OBJ_RESULT:
+      name = "RESULT";
+      break;
+    case NIL_OBJ_CELL:
+      name = "CAPTURE_CELL";
+      break;
+    case NIL_OBJ_FUTURE:
+      name = "FUTURE";
+      break;
+    case NIL_OBJ_CLOSURE: {
+      NilClosure *closure = (NilClosure *)nil_object_header(value);
+      name = (closure != NULL && closure->closure_fn != NULL) ? "CLOSURE" : "FUNCTION";
+      break;
+    }
+    case -1:
+      name = "NULL";
+      break;
+    default:
+      name = "OBJECT";
+      break;
+    }
+    break;
+  }
+  return nil_string_new(name, strlen(name));
+}
+
+/* nil_assert / nil_assert1 are the `assert` builtin: a truthy condition
+ * answers true; a falsy one stops the program with the given message (or
+ * the default), rendered as the evaluator renders its message argument. */
+NilValue nil_assert(NilValue cond, NilValue message) {
+  if (nil_truthy(cond)) {
+    return NIL_TAG_TRUE;
+  }
+  NilString *text = string_of(nil_to_str(message));
+  char buffer[512];
+  snprintf(buffer, sizeof(buffer), "%.*s",
+           text == NULL ? 0 : (int)text->header.length,
+           text == NULL ? "null" : text->data);
+  nil_panic(NIL_ERR_INTERNAL, buffer);
+  return NIL_TAG_NIL;
+}
+
+NilValue nil_assert1(NilValue cond) {
+  if (nil_truthy(cond)) {
+    return NIL_TAG_TRUE;
+  }
+  nil_panic(NIL_ERR_INTERNAL, "assertion failed");
+  return NIL_TAG_NIL;
+}
+
+/* nil_sleep is the `sleep` builtin, with the evaluator's validation: an
+ * integer count of non-negative milliseconds, answered with null. */
+NilValue nil_sleep(NilValue value) {
+  if (!nil_is_inline_int(value) && !nil_is_int_box(value)) {
+    NilString *name = string_of(nil_type_of(value));
+    char message[96];
+    snprintf(message, sizeof(message), "sleep expects integer milliseconds, got %s",
+             name == NULL ? "object" : name->data);
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  int64_t millis = nil_int_value(value);
+  if (millis < 0) {
+    char message[96];
+    snprintf(message, sizeof(message), "sleep expects non-negative milliseconds, got %lld",
+             (long long)millis);
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  (void)nil_time_sleep_millis(millis);
+  return NIL_TAG_NIL;
+}
+
+/* nil_time_seconds is `time()`: whole seconds, as the evaluator's
+ * time.Now().Unix() answers — not the millisecond clock the runtime exposes
+ * for its own scheduling. */
+NilValue nil_time_seconds(void) { return nil_int_new((int64_t)time(NULL)); }
+
+/* nil_random is `random()`: a float in [0, 1) from a small xorshift64*
+ * generator seeded once from the clock. It is a language builtin, not a
+ * cryptographic source — std.crypto.randomBytes owns that job. */
+NilValue nil_random(void) {
+  static uint64_t state = 0;
+  if (state == 0) {
+    state = (uint64_t)time(NULL) * 2654435761ULL ^ (uint64_t)clock() ^
+            0x9E3779B97F4A7C15ULL;
+    if (state == 0) {
+      state = 1;
+    }
+  }
+  state ^= state << 13;
+  state ^= state >> 7;
+  state ^= state << 17;
+  double value = (double)(state >> 11) / 9007199254740992.0;
+  return nil_float_new(value);
 }
 
 NilValue nil_char_from_int(int64_t code) {

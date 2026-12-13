@@ -131,7 +131,7 @@ sees the trap.
 
 `tests/conformance/wasm_test.go` instantiates every non-error program in the
 shared corpus under Node and compares the inspected value with the same
-expectation the interpreter and VM use: **270 of 270** at the time of writing.
+expectation the interpreter and VM use: **283 of 283** at the time of writing.
 `compiler/wasm/execute_test.go` adds targeted cases for closures, collections,
 Optionals, Results, enums and reactivity. Both skip when Node is absent, so a
 machine without a WASM host still builds the project.

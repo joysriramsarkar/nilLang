@@ -716,6 +716,19 @@ var runtimeBuiltins = map[string]string{
 	"lower":       "nil_string_to_lower",
 	"trim":        "nil_string_trim",
 	"append":      "nil_push",
+	"int":         "nil_to_int",
+	"type":        "nil_type_of",
+	"assert":      "nil_assert",
+	"contains":    "nil_string_contains",
+	"hasPrefix":   "nil_string_has_prefix",
+	"hasSuffix":   "nil_string_has_suffix",
+	"replace":     "nil_string_replace_all",
+	"split":       "nil_string_split",
+	"join":        "nil_string_join",
+	"set":         "nil_set",
+	"time":        "nil_time_seconds",
+	"random":      "nil_random",
+	"sleep":       "nil_sleep",
 	"reverse":     "nil_reverse",
 	"sort":        "nil_sort",
 	"indexOf":     "nil_index_of",
@@ -780,14 +793,31 @@ func builtinSymbol(name string, arity int) (string, error) {
 
 	switch name {
 	case "trim":
-		// The one-argument form trims whitespace. The two-argument cutset
-		// form is valid in the Go engines but has no runtime function yet, so
-		// it is refused by name rather than silently trimming whitespace.
 		switch arity {
 		case 1:
 			return "nil_string_trim", nil
+		case 2:
+			return "nil_string_trim_cutset", nil
 		default:
-			return "", fmt.Errorf("llvm: no lowering for trim with %d arguments: the cutset form has no runtime function yet", arity)
+			return "", fmt.Errorf("llvm: no lowering for trim with %d arguments: it takes 1 or 2", arity)
+		}
+	case "split":
+		switch arity {
+		case 1:
+			return "nil_string_split_default", nil
+		case 2:
+			return "nil_string_split", nil
+		default:
+			return "", fmt.Errorf("llvm: no lowering for split with %d arguments: it takes 1 or 2", arity)
+		}
+	case "assert":
+		switch arity {
+		case 1:
+			return "nil_assert1", nil
+		case 2:
+			return "nil_assert", nil
+		default:
+			return "", fmt.Errorf("llvm: no lowering for assert with %d arguments: it takes 1 or 2", arity)
 		}
 	case "substr":
 		switch arity {
@@ -828,6 +858,17 @@ var builtinArity = map[string]int{
 	"append":      2,
 	"upper":       1,
 	"lower":       1,
+	"int":         1,
+	"type":        1,
+	"contains":    2,
+	"hasPrefix":   2,
+	"hasSuffix":   2,
+	"replace":     3,
+	"join":        2,
+	"set":         3,
+	"time":        0,
+	"random":      0,
+	"sleep":       1,
 	"Ok":          1,
 	"Err":         1,
 	"Some":        1,

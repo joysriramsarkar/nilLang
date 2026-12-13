@@ -2359,6 +2359,71 @@ var conformanceCases = []ConformanceCase{
 		Source:   `hasKey({"a": 1}, null);`,
 		Expected: false,
 	},
+	{
+		Name:     "Int Parses Hex String",
+		Source:   `int("0x1F");`,
+		Expected: int64(31),
+	},
+	{
+		Name:     "Int Truncates Float",
+		Source:   `int(1.9);`,
+		Expected: int64(1),
+	},
+	{
+		Name:     "Type Names An Integer",
+		Source:   `type(42);`,
+		Expected: "INTEGER",
+	},
+	{
+		Name:     "Type Names A Hash",
+		Source:   `type({"a": 1});`,
+		Expected: "HASH",
+	},
+	{
+		Name:     "Split And Join Round Trip",
+		Source:   `join(split("a,b,c", ","), "-");`,
+		Expected: "a-b-c",
+	},
+	{
+		Name:     "Split Default Separator Is Space",
+		Source:   `split("a b")[1];`,
+		Expected: "b",
+	},
+	{
+		Name:     "Contains Prefix Suffix",
+		Source:   `contains("nilang", "lang") && hasPrefix("nilang", "nil") && hasSuffix("nilang", "ang");`,
+		Expected: true,
+	},
+	{
+		Name:     "Replace All",
+		Source:   `replace("a-b-c", "-", "+");`,
+		Expected: "a+b+c",
+	},
+	{
+		Name:     "Trim With Cutset",
+		Source:   `trim("xxabxx", "x");`,
+		Expected: "ab",
+	},
+	{
+		Name:     "Assert Returns True",
+		Source:   `assert(1 < 2, "math is broken");`,
+		Expected: true,
+	},
+	{
+		Name:     "Set Copies Before Writing",
+		Source:   `let h = {"a": 1}; let h2 = set(h, "b", 2); len(h) * 100 + len(h2) * 10 + h2["b"];`,
+		Expected: int64(122),
+	},
+	{
+		Name:     "Append Grows Array",
+		Source:   `append([1], 2)[1];`,
+		Expected: int64(2),
+	},
+	{
+		Name:     "Upper And Lower",
+		Source:   `upper("aBc") + lower("XyZ");`,
+		Expected: "ABCxyz",
+	},
 }
 
 // TestDualEngineConformance runs every case through the interpreter and the virtual

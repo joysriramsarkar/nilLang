@@ -233,6 +233,7 @@ typedef struct NilBuilder {
 #define NIL_OBJ_RESULT 8
 #define NIL_OBJ_CELL 9
 #define NIL_OBJ_SIGNAL 10
+#define NIL_OBJ_FUTURE 11
 
 /* ── Exit codes ───────────────────────────────────────────────────────── */
 
@@ -315,6 +316,14 @@ int64_t nil_string_find(NilValue haystack, NilValue needle);
 NilValue nil_string_to_upper(NilValue s);
 NilValue nil_string_to_lower(NilValue s);
 NilValue nil_string_trim(NilValue s);
+NilValue nil_string_trim_cutset(NilValue s, NilValue cutset);
+NilValue nil_string_contains(NilValue haystack, NilValue needle);
+NilValue nil_string_has_prefix(NilValue s, NilValue prefix);
+NilValue nil_string_has_suffix(NilValue s, NilValue suffix);
+NilValue nil_string_replace_all(NilValue s, NilValue oldText, NilValue newText);
+NilValue nil_string_split(NilValue s, NilValue sep);
+NilValue nil_string_split_default(NilValue s);
+NilValue nil_string_join(NilValue list, NilValue sep);
 NilValue nil_char_from_int(int64_t code);
 
 /* `str(x)` — the rendered text of any value.
@@ -323,6 +332,10 @@ NilValue nil_char_from_int(int64_t code);
  * grows until it fits, because `str` is how a program asks what something is and
  * an answer cut to 128 bytes does not answer. */
 NilValue nil_to_str(NilValue value);
+NilValue nil_to_int(NilValue value);
+NilValue nil_type_of(NilValue value);
+NilValue nil_assert(NilValue cond, NilValue message);
+NilValue nil_assert1(NilValue cond);
 
 /* `isNull(x)` — a real Boolean, because 1 is the tag of false in this
  * representation and a raw 1 here would read as the opposite of the answer. */
@@ -405,6 +418,8 @@ NilValue nil_get(NilValue container, NilValue key);
 NilValue nil_map_new(int64_t capacity);
 NilValue nil_map_get(NilValue map, NilValue key);
 NilValue nil_map_set(NilValue map, NilValue key, NilValue value);
+NilValue nil_map_clone(NilValue map);
+NilValue nil_set(NilValue map, NilValue key, NilValue value);
 int64_t nil_map_len(NilValue map);
 
 /* `container[key]`, whatever the container is.
@@ -541,6 +556,9 @@ void nil_interp_nil(NilBuilder *builder);
 
 int64_t nil_time_now_millis(void);
 int64_t nil_time_sleep_millis(int64_t millis);
+NilValue nil_time_seconds(void);
+NilValue nil_sleep(NilValue millis);
+NilValue nil_random(void);
 
 /* ── Allocation and collection ────────────────────────────────────────── */
 

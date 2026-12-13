@@ -673,6 +673,50 @@ NilValue nil_map_set(NilValue value, NilValue key, NilValue element) {
   return element;
 }
 
+/* nil_map_clone copies a map's entries in their written order into a new
+ * table. The copy is compacted: order[i] is slot i, which is all the
+ * iteration code reads. Capacity comes from nil_map_new(count), whose load
+ * factor guarantee leaves room for every copied entry. */
+NilValue nil_map_clone(NilValue value) {
+  NilMap *map = map_of(value);
+  if (map == NULL) {
+    nil_panic(NIL_ERR_TYPE, "cannot clone a value that is not a map");
+  }
+  NilValue copy = nil_map_new((int64_t)map->count);
+  NilMap *out = map_of(copy);
+  nil_gc_pin(value);
+  nil_gc_pin(copy);
+  for (size_t i = 0; i < map->count; i++) {
+    size_t slot = map->order[i];
+    out->keys[i] = map->keys[slot];
+    out->values[i] = map->values[slot];
+    out->occupied[i] = 1;
+    out->order[i] = i;
+  }
+  out->count = map->count;
+  out->header.length = (uint32_t)map->count;
+  nil_gc_unpin_all();
+  return copy;
+}
+
+/* nil_set is the `set` builtin: a new map with the pair written, the
+ * argument untouched — the copy-on-write the canonical builtin promises,
+ * which is why this is not a direct mapping to nil_map_set. */
+NilValue nil_set(NilValue map, NilValue key, NilValue element) {
+  if (map_of(map) == NULL) {
+    char message[96];
+    snprintf(message, sizeof(message), "first argument to `set` must be HASH, got %s",
+             nil_type_name(map));
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  if (!map_key_hashable(key)) {
+    panic_unhashable_key(key);
+  }
+  NilValue copy = nil_map_clone(map);
+  (void)nil_map_set(copy, key, element);
+  return copy;
+}
+
 int64_t nil_map_len(NilValue value) {
   NilMap *map = map_of(value);
   return map == NULL ? 0 : (int64_t)map->count;
