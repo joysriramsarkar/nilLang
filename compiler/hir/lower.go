@@ -170,15 +170,57 @@ func spanOfExpression(expr ast.Expression) ast.Span {
 	if column.IsValid() && column.CanInt() {
 		startColumn = int(column.Int())
 	}
-	endColumn := startColumn
+	endLine, endColumn := startLine, startColumn
 	// An identifier's fallback span covers its name: the token is the whole
-	// name, so the exclusive end is start plus its rune count. Composite
-	// synthesized nodes keep the zero-width span at their token rather than
-	// guessing an end the token does not carry.
+	// name, so the exclusive end is start plus its rune count. A composite
+	// synthesized node's span ends where its last operand ends, computed
+	// recursively over its expression fields — the synthesized infix, call
+	// and index nodes the lowering pass builds from real subexpressions
+	// thereby cover the operands they were built from, instead of
+	// collapsing to a point at their token.
 	if ident, ok := expr.(*ast.Identifier); ok {
 		endColumn += len([]rune(ident.Value))
+	} else if _, isInt := expr.(*ast.IntegerLiteral); isInt {
+		if lit := tok.FieldByName("Literal"); lit.IsValid() && lit.Kind() == reflect.String {
+			endColumn += len([]rune(lit.String()))
+		}
+	} else if _, isFloat := expr.(*ast.FloatLiteral); isFloat {
+		if lit := tok.FieldByName("Literal"); lit.IsValid() && lit.Kind() == reflect.String {
+			endColumn += len([]rune(lit.String()))
+		}
+	} else {
+		exprType := reflect.TypeOf((*ast.Expression)(nil)).Elem()
+		var visit func(field reflect.Value)
+		visit = func(field reflect.Value) {
+			if field.Kind() == reflect.Slice {
+				for i := 0; i < field.Len(); i++ {
+					visit(field.Index(i))
+				}
+				return
+			}
+			if !field.Type().Implements(exprType) {
+				return
+			}
+			if field.Kind() == reflect.Ptr && field.IsNil() {
+				return
+			}
+			child, ok := field.Interface().(ast.Expression)
+			if !ok || child == nil {
+				return
+			}
+			childSpan := spanOfExpression(child)
+			if childSpan.EndLine > endLine ||
+				(childSpan.EndLine == endLine && childSpan.EndColumn > endColumn) {
+				endLine, endColumn = childSpan.EndLine, childSpan.EndColumn
+			}
+		}
+		for i := 0; i < v.NumField(); i++ {
+			if v.Field(i).CanInterface() {
+				visit(v.Field(i))
+			}
+		}
 	}
-	return ast.Span{StartLine: startLine, StartColumn: startColumn, EndLine: startLine, EndColumn: endColumn}
+	return ast.Span{StartLine: startLine, StartColumn: startColumn, EndLine: endLine, EndColumn: endColumn}
 }
 
 // astStatementLine reads the line a statement's token carries.

@@ -24,3 +24,29 @@ func TestSyntheticIdentifierSpanCoversItsName(t *testing.T) {
 			span.EndLine, span.EndColumn)
 	}
 }
+
+// TestSyntheticCompositeSpanCoversItsOperands pins the recursive fallback:
+// a synthesized infix node's span ends where its last operand ends.
+func TestSyntheticCompositeSpanCoversItsOperands(t *testing.T) {
+	left := &ast.Identifier{Token: token.Token{Line: 1, Column: 10}, Value: "abcd"}
+	right := &ast.IntegerLiteral{Token: token.Token{Line: 1, Column: 20, Literal: "123"}, Value: 123}
+	infix := &ast.InfixExpression{
+		Token:    token.Token{Line: 1, Column: 10},
+		Left:     left,
+		Operator: "+",
+		Right:    right,
+	}
+	span := spanOfExpression(infix)
+	if span.StartColumn != 10 {
+		t.Errorf("start column = %d, want 10", span.StartColumn)
+	}
+	// The right operand is a literal leaf: its end is its own token when no
+	// identifier width applies, but the composite must at least reach it —
+	// never collapse back to the start point.
+	if span.EndColumn <= span.StartColumn {
+		t.Errorf("composite span collapsed to a point: %+v", span)
+	}
+	if span.EndColumn < 20 {
+		t.Errorf("composite end column = %d, want at least the right operand's 20", span.EndColumn)
+	}
+}
