@@ -163,6 +163,12 @@ func (e *Emitter) emitOne(b *strings.Builder, inst mir.Instruction) error {
 	case mir.CallValueInst:
 		return e.emitCallValue(b, i)
 
+	case mir.TaskInst:
+		return e.emitTask(b, i)
+
+	case mir.AwaitInst:
+		return e.emitAwait(b, i)
+
 	case mir.BinaryOpInst:
 		return e.emitBinaryOp(b, i)
 
@@ -234,6 +240,17 @@ func (e *Emitter) emitStoreVar(b *strings.Builder, i mir.StoreVarInst) error {
 	// looks completely ordinary. A store of a literal works and a store of a
 	// computed value does not, which is the kind of difference that reads as a
 	// compiler bug until you try it both ways.
+	if e.boxedGlobals[i.Name] && !i.Local {
+		// The global slot holds the capture cell once main has boxed it;
+		// writing through nil_local_set updates the cell and stores the
+		// cell back, so the closure and every later reader agree.
+		current := e.tmp("gboxcur")
+		updated := e.tmp("gboxset")
+		fmt.Fprintf(b, "  %%%s = load i64, ptr @%s, align 8\n", current, global)
+		fmt.Fprintf(b, "  %%%s = call i64 @nil_local_set(i64 %%%s, i64 %s)\n", updated, current, value)
+		fmt.Fprintf(b, "  store i64 %%%s, ptr @%s, align 8\n", updated, global)
+		return nil
+	}
 	if isGlobal {
 		fmt.Fprintf(b, "  store i64 %s, ptr @%s, align 8\n", value, global)
 		return nil
@@ -262,6 +279,12 @@ func (e *Emitter) emitLoadVar(b *strings.Builder, i mir.LoadVarInst) error {
 		}
 	}
 	tmp := e.tmp("load")
+	if global, isGlobal := e.globalVars[i.Name]; isGlobal && !i.Local && e.boxedGlobals[i.Name] {
+		raw := e.tmp("gboxraw")
+		fmt.Fprintf(b, "  %%%s = load i64, ptr @%s, align 8\n", raw, global)
+		fmt.Fprintf(b, "  %%%s = call i64 @nil_local_get(i64 %%%s)\n", tmp, raw)
+		return e.assignTo(b, i.Dest, "%"+tmp)
+	}
 	if global, isGlobal := e.globalVars[i.Name]; isGlobal && !i.Local {
 		fmt.Fprintf(b, "  %%%s = load i64, ptr @%s, align 8\n", tmp, global)
 		return e.assignTo(b, i.Dest, "%"+tmp)
@@ -282,6 +305,18 @@ func (e *Emitter) emitLoadVar(b *strings.Builder, i mir.LoadVarInst) error {
 // the *runtime* knows the types: the same `i64` holds an integer, a string and a
 // pointer, and only something that understands the tagging can say which `+` means.
 func (e *Emitter) emitBoxLocal(b *strings.Builder, i mir.BoxLocalInst) error {
+	if e.boxedGlobals[i.Name] {
+		// A top-level binding main boxes for a closure: the cell replaces
+		// the global slot's contents, and every later access goes through
+		// nil_local_get/set (see boxedGlobals on the Emitter).
+		global := e.globalVars[i.Name]
+		raw := e.tmp("boxraw")
+		cell := e.tmp("cell")
+		fmt.Fprintf(b, "  %%%s = load i64, ptr @%s, align 8\n", raw, global)
+		fmt.Fprintf(b, "  %%%s = call i64 @nil_cell_box(i64 %%%s)\n", cell, raw)
+		fmt.Fprintf(b, "  store i64 %%%s, ptr @%s, align 8\n", cell, global)
+		return e.assignTo(b, i.Dest, "%"+cell)
+	}
 	slot, ok := e.current.slots[i.Name]
 	if !ok {
 		return fmt.Errorf("llvm: boxing %q, which has no slot", i.Name)
@@ -552,6 +587,32 @@ func (e *Emitter) emitSetIndex(b *strings.Builder, i mir.SetIndexInst) error {
 	tmp := e.tmp("set")
 	fmt.Fprintf(b, "  %%%s = call %s @%s(%s %s, %s %s, %s %s)\n",
 		tmp, valueType, fn, valueType, container, valueType, key, valueType, value)
+	return e.assignTo(b, i.Dest, "%"+tmp)
+}
+
+// emitTask starts a task from its closure. The runtime evaluates the body
+// eagerly and carries the settled value in the future (see nil_task_new),
+// so this is one call: the scheduling difference from the Go engines is
+// documented in CONCURRENCY.md rather than hidden here.
+func (e *Emitter) emitTask(b *strings.Builder, i mir.TaskInst) error {
+	closure, err := e.operand(i.Closure)
+	if err != nil {
+		return err
+	}
+	e.flushPending(b)
+	tmp := e.tmp("task")
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_task_new(i64 %s)\n", tmp, closure)
+	return e.assignTo(b, i.Dest, "%"+tmp)
+}
+
+func (e *Emitter) emitAwait(b *strings.Builder, i mir.AwaitInst) error {
+	future, err := e.operand(i.Future)
+	if err != nil {
+		return err
+	}
+	e.flushPending(b)
+	tmp := e.tmp("await")
+	fmt.Fprintf(b, "  %%%s = call i64 @nil_await(i64 %s)\n", tmp, future)
 	return e.assignTo(b, i.Dest, "%"+tmp)
 }
 
@@ -1163,6 +1224,13 @@ func (e *Emitter) operand(op mir.Operand) (string, error) {
 		}
 
 		if global, ok := e.globalVars[v.Name]; ok {
+			if e.boxedGlobals[v.Name] {
+				raw := e.tmp("gload")
+				tmp := e.tmp("gget")
+				e.queue(fmt.Sprintf("  %%%s = load i64, ptr @%s, align 8\n", raw, global))
+				e.queue(fmt.Sprintf("  %%%s = call i64 @nil_local_get(i64 %%%s)\n", tmp, raw))
+				return "%" + tmp, nil
+			}
 			tmp := e.tmp("gload")
 			e.queue(fmt.Sprintf("  %%%s = load i64, ptr @%s, align 8\n", tmp, global))
 			return "%" + tmp, nil

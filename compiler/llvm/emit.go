@@ -53,6 +53,13 @@ type Emitter struct {
 	// the ordinary expanded-parameter one.
 	closureFns map[string]bool
 
+	// boxedGlobals names top-level bindings that main boxes for a closure.
+	// Their global slot then holds the cell itself, so every read and write
+	// of the name — in main or any function — goes through nil_local_get/set,
+	// which unwrap a cell and pass a plain value through unchanged. Without
+	// this, a task capturing a top-level let read a stale local slot.
+	boxedGlobals map[string]bool
+
 	// current is the function being emitted.
 	current *functionState
 
@@ -314,6 +321,21 @@ func (e *Emitter) Emit(program *mir.Program) (string, error) {
 	e.globalVars = make(map[string]string, len(program.Globals))
 	for _, name := range program.Globals {
 		e.globalVars[name] = llvmSymbol("global." + name)
+	}
+	e.boxedGlobals = make(map[string]bool)
+	if program.Main != nil {
+		for _, block := range program.Main.Blocks {
+			if block == nil {
+				continue
+			}
+			for _, inst := range block.Instructions {
+				if box, ok := inst.(mir.BoxLocalInst); ok {
+					if _, isGlobal := e.globalVars[box.Name]; isGlobal {
+						e.boxedGlobals[box.Name] = true
+					}
+				}
+			}
+		}
 	}
 
 	var b strings.Builder
@@ -996,6 +1018,8 @@ var runtimeFunctions = []runtimeFunction{
 	{Name: "nil_time_seconds", Result: "i64", Params: ""},
 	{Name: "nil_sleep", Result: "i64", Params: "i64"},
 	{Name: "nil_random", Result: "i64", Params: ""},
+	{Name: "nil_task_new", Result: "i64", Params: "i64"},
+	{Name: "nil_await", Result: "i64", Params: "i64"},
 	{Name: "nil_string_concat", Result: "i64", Params: "i64, i64"},
 	{Name: "nil_int_new", Result: "i64", Params: "i64"},
 	{Name: "nil_float_new", Result: "i64", Params: "double"},

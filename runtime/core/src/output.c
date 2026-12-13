@@ -285,6 +285,9 @@ static size_t render_into(NilValue value, char *buffer, size_t capacity, size_t 
     case NIL_OBJ_SIGNAL:
       return render_into(((NilReactiveSignal *)nil_object_header(value))->value,
                          buffer, capacity, offset, truncated);
+    case NIL_OBJ_FUTURE:
+      return render_into(((NilFuture *)nil_object_header(value))->value,
+                         buffer, capacity, offset, truncated);
     }
     return write_text("<object>", 8, buffer, capacity, offset, truncated);
   }

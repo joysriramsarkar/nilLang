@@ -199,6 +199,15 @@ typedef struct NilReactiveSignal {
   int64_t version;
 } NilReactiveSignal;
 
+/* A task future: the value a task settled with. Compiled engines evaluate
+ * the task body at creation time (see nil_task_new), so a future is complete
+ * by construction; awaiting it is reading the stored value, any number of
+ * times. */
+typedef struct NilFuture {
+  NilObject header;
+  NilValue value;
+} NilFuture;
+
 /* A growable byte buffer, used to build a string without knowing its length
  * first. Not a Nilang value: it is a tool the runtime uses to make one. */
 typedef struct NilBuilder {
@@ -451,6 +460,8 @@ NilValue nil_closure_new(NilValue (*function)(NilValue *args, int64_t count));
 NilValue nil_closure_new_captured(NilClosureFn function, NilValue captures, int64_t arity);
 NilValue nil_closure_capture(NilValue closure, int64_t index);
 NilValue nil_call(NilValue callee, NilValue args);
+NilValue nil_task_new(NilValue closure);
+NilValue nil_await(NilValue future);
 
 NilValue nil_cell_new(NilValue value);
 NilValue nil_cell_box(NilValue value);

@@ -44,7 +44,7 @@
   var TAG_TRUE = 2n;
   var TAG_INT = 3n;
   var TAG_PTR = 4n;
-  var WASM_ABI = 1;
+  var WASM_ABI = 2;
 
   var NIL = 0n;
   var FALSE = 1n;
@@ -244,6 +244,7 @@
       case "fn":
         return "fn";
       case "signal":
+      case "future":
         return inspect(object.v);
       default:
         return "object";
@@ -324,6 +325,8 @@
         return "cell";
       case "signal":
         return "signal";
+      case "future":
+        return "future";
       default:
         return "object";
     }
@@ -354,6 +357,8 @@
       case "rarr":
       case "signal":
         return "HASH";
+      case "future":
+        return "FUTURE";
       case "opt":
         return "OPTIONAL";
       case "res":
@@ -1047,6 +1052,16 @@
     // makeImportObject builds the import object a NilLang module expects.
     makeImportObject: function () {
       var self = this;
+      function invokeClosure(closure, args) {
+        var object = objectOf(closure);
+        if (!object || object.k !== "fn") {
+          throw new Error("cannot call: " + typeName(closure));
+        }
+        if (!self._instance || !self._instance.exports.__nil_invoke) {
+          throw new Error("nil_call: module has no __nil_invoke export");
+        }
+        return self._instance.exports.__nil_invoke(object.id, closure, args);
+      }
       var env = {
         // The pre-ABI stdout import. Kept so an older module still runs.
         puts: function (code) {
@@ -1162,20 +1177,21 @@
         nil_cell_new: function (value) {
           return ptr({ k: "cell", v: value });
         },
+        // Lenient like the C runtime's nil_local_get/set: a slot that does
+        // not hold a cell yet reads as itself, and setting it answers the
+        // value. With a cell in the slot, get reads through it and set
+        // answers the cell, preserving the sharing.
         nil_cell_get: function (cell) {
           var object = objectOf(cell);
-          if (!object || object.k !== "cell") {
-            throw new Error("nil_cell_get: not a cell");
-          }
-          return object.v;
+          return object && object.k === "cell" ? object.v : cell;
         },
         nil_cell_set: function (cell, value) {
           var object = objectOf(cell);
           if (!object || object.k !== "cell") {
-            throw new Error("nil_cell_set: not a cell");
+            return value;
           }
           object.v = value;
-          return value;
+          return cell;
         },
         nil_closure_new: function (id, captures) {
           return ptr({ k: "fn", id: Number(id), caps: callArgs(captures) });
@@ -1200,18 +1216,24 @@
           return object.caps[Number(index)] || NIL;
         },
         nil_call: function (closure, args) {
-          var object = objectOf(closure);
-          if (!object || object.k !== "fn") {
-            throw new Error("cannot call: " + typeName(closure));
+          return invokeClosure(closure, args);
+        },
+        nil_task_new: function (closure) {
+          // Eager by necessity: a single-threaded host has no worker to
+          // hand the body to, so the task settles now and the future
+          // carries its value. See CONCURRENCY.md for the scheduling note
+          // this implies for compiled engines.
+          var result = invokeClosure(closure, wordOfArray([]));
+          return ptr({ k: "future", v: result });
+        },
+        nil_await: function (future) {
+          var object = objectOf(future);
+          if (!object || object.k !== "future") {
+            throw new Error(
+              "cannot await non-future value: " + typeName(future),
+            );
           }
-          if (!self._instance || !self._instance.exports.__nil_invoke) {
-            throw new Error("nil_call: module has no __nil_invoke export");
-          }
-          return self._instance.exports.__nil_invoke(
-            object.id,
-            closure,
-            args,
-          );
+          return object.v;
         },
         nil_none: function () {
           return wordOfOptional(false);

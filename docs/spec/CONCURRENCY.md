@@ -17,6 +17,29 @@ NilLang concurrency is built upon lightweight asynchronous tasks and structured 
   surface to `await` as `TaskFaulted`.
 - `await future`: Suspends the current execution frame until `future` resolves, yields its value, or propagates its failure.
 
+### Compiled engines evaluate tasks eagerly
+
+The AOT/LLVM and WASM engines have no worker threads to hand a body to (in
+WASM's case the host is single-threaded by construction), and a panic inside
+a C worker thread would take the whole process with it where the canonical
+engines fault only the future. Compiled engines therefore evaluate the task
+body at creation and carry the settled value in the future; `await` reads
+that value, any number of times.
+
+Two observable consequences, stated rather than hidden:
+
+- **Scheduling:** the body runs to completion before the creating code
+  continues. A program must not depend on interleaving — which concurrent
+  tasks never promised either — and rendezvous patterns (a task blocked
+  receiving while the creator sends) belong to the Go engines; the compiled
+  engines have no channels.
+- **Fault timing:** a faulting body stops the compiled program at creation
+  instead of faulting the future at `await`, and `cancel()` has no compiled
+  lowering. Fault isolation as described in §3.1 is a Go-engine guarantee.
+
+Value semantics for tasks that complete normally — captures, nested tasks,
+repeated `await` — are identical across engines and pinned by corpus cases.
+
 ---
 
 ## 2. Task Lifecycle & Terminal States

@@ -358,6 +358,14 @@ static void mark_object(NilObject *object) {
     break;
   }
 
+  case NIL_OBJ_FUTURE: {
+    NilFuture *future = (NilFuture *)object;
+    if (is_object_pointer(future->value)) {
+      mark_object(nil_object_header(future->value));
+    }
+    break;
+  }
+
   case NIL_OBJ_INTBOX:
   case NIL_OBJ_FLOATBOX:
   default:

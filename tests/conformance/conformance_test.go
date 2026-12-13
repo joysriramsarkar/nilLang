@@ -2424,6 +2424,33 @@ var conformanceCases = []ConformanceCase{
 		Source:   `upper("aBc") + lower("XyZ");`,
 		Expected: "ABCxyz",
 	},
+	{
+		Name:     "Task Await Returns Computed Value",
+		Source:   `let f = task { return 40 + 2; }; await f;`,
+		Expected: int64(42),
+	},
+	{
+		Name:     "Task Captures Enclosing Binding",
+		Source:   `let base = 40; let f = task { base + 2; }; await f;`,
+		Expected: int64(42),
+	},
+	{
+		Name:     "Awaiting Twice Reads The Same Value",
+		Source:   `let f = task { return 7; }; let a = await f; let b = await f; a + b;`,
+		Expected: int64(14),
+	},
+	{
+		Name:     "Nested Task Awaits Inner Task",
+		Source:   `let f = task { let g = task { return 1; }; return await g + 1; }; await f;`,
+		Expected: int64(2),
+	},
+	{
+		// A top-level binding captured by a task is boxed into its global
+		// slot: the write through the cell is what main reads back.
+		Name:     "Task Writes Through Captured Top Level Binding",
+		Source:   `let x = 0; let f = task { x = 42; return x; }; await f; x;`,
+		Expected: int64(42),
+	},
 }
 
 // TestDualEngineConformance runs every case through the interpreter and the virtual

@@ -640,6 +640,16 @@ static void test_calls(void) {
   check_int("a closure is called through nil_call", nil_int_value(nil_call(callee, args)), 7);
   check("calling something that is not a function is nil",
         nil_call(nil_int_new(1), args) == NIL_TAG_NIL);
+
+  /* A task settles eagerly in the compiled runtime: the future carries the
+   * body's value, and awaiting it twice reads the same answer. */
+  NilValue answer = nil_closure_new(add_three);
+  NilValue future = nil_task_new(answer);
+  check("a task returns a future", nil_object_kind(future) == NIL_OBJ_FUTURE);
+  check_int("awaiting a task reads its settled value (zero arguments)",
+            nil_int_value(nil_await(future)), 0);
+  check_int("awaiting twice reads the same value", nil_int_value(nil_await(future)), 0);
+  check_text("a future renders as its value", future, "0");
 }
 /* ── Allocation ───────────────────────────────────────────────────────── */
 

@@ -1,6 +1,6 @@
 # WebAssembly Host ABI
 
-**Status:** experimental, version 1.
+**Status:** experimental, version 2.
 
 NilLang compiles MIR directly to a standard WebAssembly module. The module
 contains the program's control flow, functions, globals and string data; the
@@ -41,7 +41,7 @@ not hidden behind this one.
 | `memory` | linear memory | static string bytes |
 | `main` | `() -> i64` | program entry; the value is a tagged word |
 | `__nil_invoke` | `(i32, i64, i64) -> i64` | closure dispatcher: function id, closure handle, argument array |
-| `__nil_abi` | `() -> i32` | host ABI version, currently `1` |
+| `__nil_abi` | `() -> i32` | host ABI version, currently `2` |
 
 A host must call `__nil_abi` and refuse a module whose version it does not
 implement. `nil_runtime.js` does this in `attach`.
@@ -79,6 +79,8 @@ the emitters and the runtime share it through one table
 | `nil_closure_get/set/cell` | `(i64, i32[, i64]) -> i64` | captured cell access |
 | `nil_call` | `(i64, i64) -> i64` | call a closure with an argument array |
 | `nil_none` | `() -> i64` | the absent Optional |
+| `nil_task_new` | `(i64) -> i64` | evaluate a task closure eagerly; the settled value in a future (ABI v2) |
+| `nil_await` | `(i64) -> i64` | read a future's settled value |
 | `nil_panic` | `(i32, i32) -> ()` | abort with a message |
 
 `nil_builtin` dispatches by name so adding a builtin does not change the import
@@ -131,14 +133,14 @@ sees the trap.
 
 `tests/conformance/wasm_test.go` instantiates every non-error program in the
 shared corpus under Node and compares the inspected value with the same
-expectation the interpreter and VM use: **283 of 283** at the time of writing.
+expectation the interpreter and VM use: **288 of 288** at the time of writing.
 `compiler/wasm/execute_test.go` adds targeted cases for closures, collections,
 Optionals, Results, enums and reactivity. Both skip when Node is absent, so a
 machine without a WASM host still builds the project.
 
 ## 9. Known limits
 
-- `task` and `await` are not lowered.
+- `task` bodies evaluate eagerly at creation and carry their settled value in a future (ABI v2); see `CONCURRENCY.md` for the scheduling and fault-timing differences from the Go engines. `cancel()` is not lowered.
 - Components and the declarative UI pipeline are outside the corpus.
 - FFI crossings are not part of the WASM ABI; a WASM module cannot call C.
 - The host heap is an arena, not a collected heap.

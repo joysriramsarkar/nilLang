@@ -787,9 +787,16 @@ func (e *watEmitter) emitInstruction(inst mir.Instruction) {
 	case mir.ClosureInst:
 		e.emitClosure(i)
 	case mir.TaskInst:
-		e.fail("wasm: task is not implemented (experimental backend)")
+		// The host evaluates the closure eagerly and carries the settled
+		// value in a future (collectively ABI v2): one synchronous call,
+		// with the scheduling note in docs/spec/CONCURRENCY.md.
+		e.emitOperand(i.Closure)
+		e.callHost("nil_task_new")
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
 	case mir.AwaitInst:
-		e.fail("wasm: await is not implemented (experimental backend)")
+		e.emitOperand(i.Future)
+		e.callHost("nil_await")
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
 	default:
 		e.fail("wasm: unsupported MIR instruction %T (experimental backend)", inst)
 	}
@@ -805,6 +812,12 @@ func mustSlot(loc *locals, op mir.Operand) string {
 }
 
 func (e *watEmitter) emitLoadVar(i mir.LoadVarInst) {
+	if !i.Local && e.layout.boxedGlobals[i.Name] {
+		fmt.Fprintf(&e.out, "    global.get $%s\n", e.layout.globalWAT[i.Name])
+		e.callHost("nil_cell_get")
+		e.localSetSlot(mustSlot(e.loc, i.Dest))
+		return
+	}
 	if !i.Local && e.layout.globalSet[i.Name] {
 		fmt.Fprintf(&e.out, "    global.get $%s\n", e.layout.globalWAT[i.Name])
 		e.localSetSlot(mustSlot(e.loc, i.Dest))
@@ -829,6 +842,13 @@ func (e *watEmitter) emitLoadVar(i mir.LoadVarInst) {
 }
 
 func (e *watEmitter) emitStoreVar(i mir.StoreVarInst) {
+	if !i.Local && e.layout.boxedGlobals[i.Name] {
+		fmt.Fprintf(&e.out, "    global.get $%s\n", e.layout.globalWAT[i.Name])
+		e.emitOperand(i.Src)
+		e.callHost("nil_cell_set")
+		fmt.Fprintf(&e.out, "    global.set $%s\n", e.layout.globalWAT[i.Name])
+		return
+	}
 	if !i.Local && e.layout.globalSet[i.Name] {
 		e.emitOperand(i.Src)
 		fmt.Fprintf(&e.out, "    global.set $%s\n", e.layout.globalWAT[i.Name])
@@ -850,6 +870,15 @@ func (e *watEmitter) emitStoreVar(i mir.StoreVarInst) {
 }
 
 func (e *watEmitter) emitBoxLocal(i mir.BoxLocalInst) {
+	if e.layout.boxedGlobals[i.Name] {
+		// The cell replaces the global's contents; every later access to
+		// the name goes through it (see boxedGlobals in layout.go).
+		fmt.Fprintf(&e.out, "    global.get $%s\n", e.layout.globalWAT[i.Name])
+		e.callHost("nil_cell_new")
+		fmt.Fprintf(&e.out, "    local.tee %s\n", e.loc.watName(i.Dest))
+		fmt.Fprintf(&e.out, "    global.set $%s\n", e.layout.globalWAT[i.Name])
+		return
+	}
 	slot := e.loc.varSlot(i.Name)
 	if e.loc.boxed[slot] {
 		e.localGetSlot(slot)
@@ -1668,15 +1697,26 @@ func (e *binEmitter) emitInstruction(inst mir.Instruction) {
 	case mir.ClosureInst:
 		e.emitClosure(i)
 	case mir.TaskInst:
-		e.fail("wasm: task is not implemented (experimental backend)")
+		e.emitOperand(i.Closure)
+		e.callHost("nil_task_new")
+		e.localSet(mustSlot(e.loc, i.Dest))
 	case mir.AwaitInst:
-		e.fail("wasm: await is not implemented (experimental backend)")
+		e.emitOperand(i.Future)
+		e.callHost("nil_await")
+		e.localSet(mustSlot(e.loc, i.Dest))
 	default:
 		e.fail("wasm: unsupported MIR instruction %T (experimental backend)", inst)
 	}
 }
 
 func (e *binEmitter) emitLoadVar(i mir.LoadVarInst) {
+	if !i.Local && e.layout.boxedGlobals[i.Name] {
+		e.out.WriteByte(opGlobalGet)
+		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		e.callHost("nil_cell_get")
+		e.localSet(mustSlot(e.loc, i.Dest))
+		return
+	}
 	if !i.Local && e.layout.globalSet[i.Name] {
 		e.out.WriteByte(opGlobalGet)
 		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
@@ -1702,6 +1742,15 @@ func (e *binEmitter) emitLoadVar(i mir.LoadVarInst) {
 }
 
 func (e *binEmitter) emitStoreVar(i mir.StoreVarInst) {
+	if !i.Local && e.layout.boxedGlobals[i.Name] {
+		e.out.WriteByte(opGlobalGet)
+		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		e.emitOperand(i.Src)
+		e.callHost("nil_cell_set")
+		e.out.WriteByte(opGlobalSet)
+		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		return
+	}
 	if !i.Local && e.layout.globalSet[i.Name] {
 		e.emitOperand(i.Src)
 		e.out.WriteByte(opGlobalSet)
@@ -1724,6 +1773,16 @@ func (e *binEmitter) emitStoreVar(i mir.StoreVarInst) {
 }
 
 func (e *binEmitter) emitBoxLocal(i mir.BoxLocalInst) {
+	if e.layout.boxedGlobals[i.Name] {
+		e.out.WriteByte(opGlobalGet)
+		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		e.callHost("nil_cell_new")
+		e.out.WriteByte(opLocalTee)
+		writeVarUint(&e.out, uint64(e.loc.index[mustSlot(e.loc, i.Dest)]))
+		e.out.WriteByte(opGlobalSet)
+		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		return
+	}
 	slot := e.loc.varSlot(i.Name)
 	dest := mustSlot(e.loc, i.Dest)
 	if e.loc.boxed[slot] {

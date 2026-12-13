@@ -45,8 +45,6 @@ func hostAssembler(t *testing.T) (toolchain.Tool, bool) {
 // next", and the answer is a list of MIR instructions the emitter has no lowering
 // for — which is also exactly what the emitter reports when it refuses.
 var knownUnsupported = map[string]string{
-	"await":     "the emitter has no lowering for an await",
-	"task":      "the emitter has no lowering for a task",
 	"component": "components are not yet carried through the MIR pipeline",
 }
 

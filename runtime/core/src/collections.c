@@ -869,6 +869,53 @@ NilValue nil_call(NilValue callee, NilValue args) {
   return result;
 }
 
+/* nil_task_new starts a task from a zero-argument closure and returns its
+ * future.
+ *
+ * Compiled engines have no worker threads to hand the body to (and a panic
+ * inside a C thread would take the whole process with it, where the
+ * canonical engines fault only the future), so the body is evaluated here,
+ * at creation, and the future carries its settled value. Awaiting it is
+ * then a read that may be repeated. The observable difference from the Go
+ * engines is scheduling only: a task body runs to completion before the
+ * creating code continues, so programs must not depend on interleaving —
+ * which concurrent tasks never promised anyway. A fault inside the body
+ * (division by zero, a type error) stops the program at creation rather
+ * than at await; that timing difference is documented in CONCURRENCY.md. */
+NilValue nil_task_new(NilValue closure) {
+  if (nil_object_kind(closure) != NIL_OBJ_CLOSURE) {
+    char message[96];
+    snprintf(message, sizeof(message), "cannot start a task from %s",
+             nil_type_name(closure));
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  NilValue args = nil_array_new(0);
+  nil_gc_pin(closure);
+  nil_gc_pin(args);
+  NilValue result = nil_call(closure, args);
+  nil_gc_unpin_all();
+  nil_gc_pin(result);
+  NilFuture *future = (NilFuture *)nil_object_new(NIL_OBJ_FUTURE, sizeof(NilFuture));
+  nil_gc_unpin_all();
+  if (future == NULL) {
+    return NIL_TAG_NIL;
+  }
+  future->value = result;
+  return nil_object_pointer(future);
+}
+
+/* nil_await reads a future's settled value. Awaiting a non-future is the
+ * evaluator's "cannot await non-future value" error. */
+NilValue nil_await(NilValue future) {
+  if (nil_object_kind(future) != NIL_OBJ_FUTURE) {
+    char message[96];
+    snprintf(message, sizeof(message), "cannot await non-future value: %s",
+             nil_type_name(future));
+    nil_panic(NIL_ERR_TYPE, message);
+  }
+  return ((NilFuture *)nil_object_header(future))->value;
+}
+
 /* ── Raw allocation ───────────────────────────────────────────────────── */
 
 NilValue nil_alloc(int64_t size, int64_t zeroed) {

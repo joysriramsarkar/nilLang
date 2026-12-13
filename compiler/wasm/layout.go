@@ -30,7 +30,7 @@ const (
 
 	// wasmHostABIVersion is exported as __nil_abi so a host can refuse a module
 	// whose import contract it does not implement.
-	wasmHostABIVersion = 1
+	wasmHostABIVersion = 2
 
 	// wasmMaxCallDepth is the shared frame limit: the VM's MaxFrames and the
 	// evaluator's evalCallDepthLimit are both 1024, and every emitted function
@@ -99,6 +99,8 @@ var wasmImports = []wasmImport{
 
 	{"nil_none", nil, []byte{vtI64}},
 	{"nil_panic", []byte{vtI32, vtI32}, nil},
+	{"nil_task_new", []byte{vtI64}, []byte{vtI64}},
+	{"nil_await", []byte{vtI64}, []byte{vtI64}},
 }
 
 // importIndex resolves a host function by name.
@@ -161,6 +163,11 @@ type moduleLayout struct {
 	// every user global. depthMsgOff locates the interned refusal message.
 	depthGlobal int
 	depthMsgOff uint32
+
+	// boxedGlobals names top-level bindings main boxes for a closure. Their
+	// WASM global then holds the cell, and every access goes through the
+	// lenient cell get/set — the same protocol as AOT's nil_local_*.
+	boxedGlobals map[string]bool
 }
 
 // newLayout plans one program.
@@ -227,6 +234,19 @@ func newLayout(prog *mir.Program) *moduleLayout {
 
 	l.depthGlobal = len(l.globals)
 	l.depthMsgOff = l.strings.intern(depthExceededText)
+	l.boxedGlobals = map[string]bool{}
+	if prog.Main != nil {
+		for _, bb := range prog.Main.Blocks {
+			if bb == nil {
+				continue
+			}
+			for _, inst := range bb.Instructions {
+				if box, ok := inst.(mir.BoxLocalInst); ok && l.globalSet[box.Name] {
+					l.boxedGlobals[box.Name] = true
+				}
+			}
+		}
+	}
 
 	l.buildTypes()
 	return l
