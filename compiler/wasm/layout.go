@@ -30,7 +30,7 @@ const (
 
 	// wasmHostABIVersion is exported as __nil_abi so a host can refuse a module
 	// whose import contract it does not implement.
-	wasmHostABIVersion = 2
+	wasmHostABIVersion = 3
 
 	// wasmMaxCallDepth is the shared frame limit: the VM's MaxFrames and the
 	// evaluator's evalCallDepthLimit are both 1024, and every emitted function
@@ -101,6 +101,7 @@ var wasmImports = []wasmImport{
 	{"nil_panic", []byte{vtI32, vtI32}, nil},
 	{"nil_task_new", []byte{vtI64}, []byte{vtI64}},
 	{"nil_await", []byte{vtI64}, []byte{vtI64}},
+	{"nil_gc_point", nil, nil},
 }
 
 // importIndex resolves a host function by name.
@@ -168,6 +169,62 @@ type moduleLayout struct {
 	// WASM global then holds the cell, and every access goes through the
 	// lenient cell get/set — the same protocol as AOT's nil_local_*.
 	boxedGlobals map[string]bool
+
+	// Linear-memory layout (ABI v3): string data at 0, then a 48-byte header
+	// page holding the allocator and frame-stack state, then call frames,
+	// then the collected heap. The host reads the header address from the
+	// exported __nil_hdr global and the region bounds from the header
+	// fields themselves; both sides compute the same addresses here.
+	hdrAddr      uint32
+	frameStart   uint32
+	heapStart    uint32
+	initialPages uint32
+	hdrGlobal    int
+}
+
+// Header field offsets within the 48-byte header block.
+const (
+	hdrHeapBump   = 0
+	hdrFreeHead   = 8
+	hdrFrameBump  = 16
+	hdrStackTop   = 24
+	hdrHeapStartF = 32
+	hdrFrameStart = 40
+	hdrBlockBytes = 48
+)
+
+// wasmFrameBytes reserves the call-frame region. The depth cap is 1024
+// frames, so even a frame with hundreds of slots fits several times over;
+// the region is sized for the cap, not for unbounded recursion.
+const wasmFrameBytes = 4 * 1024 * 1024
+
+// wasmHeapInitBytes is the heap initially committed beyond the frame region;
+// the host grows linear memory as the bump pointer needs it.
+const wasmHeapInitBytes = 1024 * 1024
+
+func alignUp(v, align uint32) uint32 {
+	return (v + align - 1) &^ (align - 1)
+}
+
+// headerInitBytes renders the initial header block: the bump pointers start
+// at their region bases and the frame stack is empty. The host resets the
+// same fields on attach, so a second instantiation starts clean either way.
+func (l *moduleLayout) headerInitBytes() []byte {
+	fields := [6]uint64{
+		uint64(l.heapStart),  // heapBump
+		0,                    // freeHead
+		uint64(l.frameStart), // frameBump
+		0,                    // stackTop
+		uint64(l.heapStart),  // heapStart
+		uint64(l.frameStart), // frameStart
+	}
+	out := make([]byte, hdrBlockBytes)
+	for i, f := range fields {
+		for j := 0; j < 8; j++ {
+			out[i*8+j] = byte(f >> (8 * j))
+		}
+	}
+	return out
 }
 
 // newLayout plans one program.
@@ -233,7 +290,15 @@ func newLayout(prog *mir.Program) *moduleLayout {
 	}
 
 	l.depthGlobal = len(l.globals)
+	l.hdrGlobal = l.depthGlobal + 1
 	l.depthMsgOff = l.strings.intern(depthExceededText)
+	l.hdrAddr = alignUp(uint32(len(l.strings.bytes)), 8)
+	l.frameStart = alignUp(l.hdrAddr+hdrBlockBytes+uint32(len(l.globals))*8, 4096)
+	l.heapStart = l.frameStart + wasmFrameBytes
+	l.initialPages = (l.heapStart + wasmHeapInitBytes + 65535) / 65536
+	if l.initialPages == 0 {
+		l.initialPages = 1
+	}
 	l.boxedGlobals = map[string]bool{}
 	if prog.Main != nil {
 		for _, bb := range prog.Main.Blocks {

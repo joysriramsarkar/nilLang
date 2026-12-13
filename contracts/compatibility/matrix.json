@@ -100,7 +100,7 @@
       "description": "WebAssembly backend.",
       "status": "experimental",
       "features": {
-        "language_core":         { "status": "partial",      "evidence": "tests/conformance/wasm_test.go", "limitations": "All 288 non-error corpus programs execute under the bundled host runtime and match the shared expectations, including loops, break/continue, match, enums, structs, closures with shared cells, collections, Optional/Result and reactive signals/arrays/stores. An unimplemented builtin or MIR instruction fails compilation rather than returning a stub. components and FFI crossings are outside the current lowering; task bodies evaluate eagerly at creation in compiled engines (CONCURRENCY.md); the dynamic heap is a host arena, not a collected linear-memory heap." },
+        "language_core":         { "status": "partial",      "evidence": "tests/conformance/wasm_test.go", "limitations": "All 288 non-error corpus programs execute under the bundled host runtime and match the shared expectations, including loops, break/continue, match, enums, structs, closures with shared cells, collections, Optional/Result and reactive signals/arrays/stores. An unimplemented builtin or MIR instruction fails compilation rather than returning a stub. components and FFI crossings are outside the current lowering; task bodies evaluate eagerly at creation in compiled engines (CONCURRENCY.md); the dynamic heap is a collected linear-memory heap (mark-sweep at block-boundary safe points, locals in call-frame slots as roots; ABI v3)." },
         "incremental_dom":       { "status": "partial",      "limitations": "Partial." }
       }
     },

@@ -91,6 +91,68 @@ func TestWasmSleepIsVirtual(t *testing.T) {
 	}
 }
 
+// TestWasmHeapCollectsGarbage proves the linear-memory heap is collected:
+// a loop allocating a fresh string per iteration through a helper call
+// (a GC safe point at every dispatch) must not grow linear memory without
+// bound. Without collection this program allocates several megabytes of
+// garbage; with it, growth stays within the collection threshold slop.
+func TestWasmHeapCollectsGarbage(t *testing.T) {
+	node := nodePath(t)
+	source := `
+fn junk(n) { let s = "garbage-value-" + str(n); return n; }
+let i = 0;
+let last = 0;
+while (i < 100000) { last = junk(i); i = i + 1; }
+last;
+`
+	mod := compileSource(t, source)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type":"commonjs"}`), 0o644); err != nil {
+		t.Fatalf("writing package.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nil_runtime.cjs"), []byte(NilRuntimeJS()), 0o644); err != nil {
+		t.Fatalf("writing runtime: %v", err)
+	}
+	wasmPath := filepath.Join(dir, "app.wasm")
+	if err := os.WriteFile(wasmPath, mod.Binary, 0o644); err != nil {
+		t.Fatalf("writing module: %v", err)
+	}
+	runner := `const fs = require('fs');
+const NilRuntime = require('./nil_runtime.cjs');
+const bytes = fs.readFileSync(process.argv[2]);
+const wasmModule = new WebAssembly.Module(bytes);
+const instance = new WebAssembly.Instance(wasmModule, NilRuntime.makeImportObject());
+NilRuntime.attach(instance);
+const initial = instance.exports.memory.buffer.byteLength;
+const value = instance.exports.main();
+const finalBytes = instance.exports.memory.buffer.byteLength;
+process.stdout.write('NILRESULT:' + NilRuntime.inspect(value) + ':MEM:' + initial + ':' + finalBytes);
+`
+	runnerPath := filepath.Join(dir, "runner.cjs")
+	if err := os.WriteFile(runnerPath, []byte(runner), 0o644); err != nil {
+		t.Fatalf("writing runner: %v", err)
+	}
+	cmd := exec.Command(node, runnerPath, wasmPath)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	text := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(text, "NILRESULT:99999:MEM:") {
+		t.Fatalf("unexpected runner output %q", text)
+	}
+	parts := strings.Split(strings.TrimPrefix(text, "NILRESULT:99999:MEM:"), ":")
+	var initialBytes, finalBytes int
+	if _, err := fmt.Sscanf(parts[0]+":"+parts[1], "%d:%d", &initialBytes, &finalBytes); err != nil {
+		t.Fatalf("parsing memory sizes from %q: %v", text, err)
+	}
+	if growth := finalBytes - initialBytes; growth > 3*1024*1024 {
+		t.Fatalf("heap grew by %d bytes over 100000 garbage iterations; garbage is not being collected (initial %d, final %d)",
+			growth, initialBytes, finalBytes)
+	}
+}
+
 // TestWasmExecution proves the emitted module and the host runtime agree on
 // the tagged value ABI: arithmetic, strings, collections, closures, globals,
 // match and reactivity all cross the import boundary the same way.

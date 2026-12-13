@@ -37,6 +37,9 @@ const (
 	opLocalTee          = 0x22
 	opGlobalGet         = 0x23
 	opGlobalSet         = 0x24
+	opI32Load           = 0x28
+	opI64Load           = 0x29
+	opI64Store          = 0x37
 	opI32Const          = 0x41
 	opI64Const          = 0x42
 	opF64Const          = 0x44
@@ -265,6 +268,11 @@ type locals struct {
 	closure bool
 	wat     map[string]string
 	usedWat map[string]string
+
+	// scratchSeq numbers scratch locals per prefix in emission order.
+	// allocate() pre-creates them by walking the same order, so the frame
+	// size is final before the prologue is emitted.
+	scratchSeq map[string]int
 }
 
 func newLocals(closure bool) *locals {
@@ -314,6 +322,20 @@ func (l *locals) allocate(fn *mir.Function) {
 	}
 	l.params = len(l.index)
 
+	// Frame-management locals, allocated after the parameters so parameter
+	// indices (which are the WASM param indices) do not move: __fp is the
+	// frame slots base address, __frame the current frame's address, and
+	// __spill the transient holder local stores pass through. Locals live
+	// in the frame slots themselves (see localGetSlot), which is what makes
+	// them GC roots the host can scan.
+	l.index["__fp"] = len(l.index)
+	l.index["__frame"] = len(l.index)
+	l.index["__spill"] = len(l.index)
+	// The dispatch PC slot too: pc() would otherwise allocate it lazily
+	// during emission, after emitFrameAlloc has already written the frame
+	// size — an off-by-one frame overflow that corrupts the next frame.
+	l.index["__pc"] = len(l.index)
+
 	declare := func(op mir.Operand) {
 		if name, ok := l.slotOf(op); ok {
 			if _, exists := l.index[name]; !exists {
@@ -352,12 +374,14 @@ func (l *locals) allocate(fn *mir.Function) {
 				for _, a := range i.Args {
 					declare(a)
 				}
+				l.scratch("args")
 			case mir.CallValueInst:
 				declare(i.Dest)
 				declare(i.Callee)
 				for _, a := range i.Args {
 					declare(a)
 				}
+				l.scratch("args")
 			case mir.AggregateInst:
 				declare(i.Dest)
 				for _, e := range i.Elems {
@@ -384,6 +408,7 @@ func (l *locals) allocate(fn *mir.Function) {
 				for _, f := range i.Free {
 					declare(f)
 				}
+				l.scratch("caps")
 			case mir.TaskInst:
 				declare(i.Dest)
 				declare(i.Closure)
@@ -420,13 +445,15 @@ func (l *locals) pc() string {
 // scratch allocates a hidden local for an argument or capture array. Emission
 // calls this in the same order in both emitters, so the two layouts agree.
 func (l *locals) scratch(prefix string) string {
-	for i := 0; ; i++ {
-		name := fmt.Sprintf("__%s_%d", prefix, i)
-		if _, exists := l.index[name]; !exists {
-			l.index[name] = len(l.index)
-			return name
-		}
+	if l.scratchSeq == nil {
+		l.scratchSeq = map[string]int{}
 	}
+	name := fmt.Sprintf("__%s_%d", prefix, l.scratchSeq[prefix])
+	l.scratchSeq[prefix]++
+	if _, exists := l.index[name]; !exists {
+		l.index[name] = len(l.index)
+	}
+	return name
 }
 
 // count returns the number of locals beyond the parameters.
@@ -487,18 +514,18 @@ func (c *Compiler) CompileToWAT(prog *mir.Program) (string, error) {
 		b.WriteString("))\n")
 	}
 
-	pages := uint32(1)
-	if need := uint32(len(layout.strings.bytes)/65536 + 1); need > pages {
-		pages = need
-	}
-	fmt.Fprintf(&b, "  (memory (export \"memory\") %d)\n", pages)
+	fmt.Fprintf(&b, "  (memory (export \"memory\") %d)\n", layout.initialPages)
 	if len(layout.strings.bytes) > 0 {
 		fmt.Fprintf(&b, "  (data (i32.const 0) \"%s\")\n", watEscape(string(layout.strings.bytes)))
 	}
-	for _, name := range layout.globals {
-		fmt.Fprintf(&b, "  (global $%s (mut i64) (i64.const 0))\n", layout.globalWAT[name])
+	fmt.Fprintf(&b, "  (data (i32.const %d) \"%s\")\n", layout.hdrAddr, watEscape(string(layout.headerInitBytes())))
+	// User globals and the depth counter are exported so the host's GC can
+	// read them as roots; __nil_hdr tells the host where its header lives.
+	for i, name := range layout.globals {
+		fmt.Fprintf(&b, "  (global $%s (export \"__nil_g%d\") (mut i64) (i64.const 0))\n", layout.globalWAT[name], i)
 	}
-	b.WriteString("  (global $__nil_depth (mut i64) (i64.const 0))\n")
+	b.WriteString("  (global $__nil_depth (export \"__nil_depth\") (mut i64) (i64.const 0))\n")
+	fmt.Fprintf(&b, "  (global $__nil_hdr (export \"__nil_hdr\") i32 (i32.const %d))\n", layout.hdrAddr)
 	b.WriteByte('\n')
 
 	for _, name := range layout.userNames {
@@ -603,12 +630,34 @@ func (e *watEmitter) i64Const(v int64) {
 	fmt.Fprintf(&e.out, "    i64.const %d\n", v)
 }
 
+// Locals live in call-frame slots in linear memory (see emitFrameAlloc):
+// the slot index is the address offset divided by 8 from $__fp. Reading a
+// local loads its slot; writing one spills the value through $__spill and
+// stores it, because the address must be pushed before the value and the
+// value arrives first. The WASM locals of the same names still exist (they
+// carry the parameters in and hold $__fp/$__frame/$__spill), but slot reads
+// never consult them after the prologue has mirrored the parameters.
 func (e *watEmitter) localGetSlot(slot string) {
-	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal(slot))
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__fp"))
+	fmt.Fprintf(&e.out, "    i64.const %d\n", e.loc.index[slot]*8)
+	e.out.WriteString("    i64.add\n")
+	e.out.WriteString("    i32.wrap_i64\n")
+	e.out.WriteString("    i64.load\n")
 }
 
 func (e *watEmitter) localSetSlot(slot string) {
-	fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.watLocal(slot))
+	fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.watLocal("__spill"))
+	e.storeSpillToSlot(slot)
+}
+
+// storeSpillToSlot writes $__spill into a frame slot; stack-neutral.
+func (e *watEmitter) storeSpillToSlot(slot string) {
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__fp"))
+	fmt.Fprintf(&e.out, "    i64.const %d\n", e.loc.index[slot]*8)
+	e.out.WriteString("    i64.add\n")
+	e.out.WriteString("    i32.wrap_i64\n")
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__spill"))
+	e.out.WriteString("    i64.store\n")
 }
 
 func (e *watEmitter) drop() { e.out.WriteString("    drop\n") }
@@ -644,8 +693,89 @@ func (e *watEmitter) emitDepthDecrement() {
 	e.out.WriteString("    global.set $__nil_depth\n")
 }
 
+// emitFrameAlloc bumps a call frame out of the frame region, zeroes it,
+// links it into the header's stack chain, mirrors the WASM parameters into
+// their slots, and leaves $__fp at the slots base. Frame layout:
+// [savedFP i64][nSlots i64][slot0...]. The chain is what the host's GC
+// scans for roots; frames are never collected, only popped.
+func (e *watEmitter) emitFrameAlloc() {
+	slots := len(e.loc.index)
+	hdr := e.layout.hdrAddr
+	fmt.Fprintf(&e.out, "    i32.const %d\n", hdr+hdrFrameBump)
+	e.out.WriteString("    i32.load\n")
+	e.out.WriteString("    i64.extend_i32_u\n")
+	fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.watLocal("__frame"))
+	// savedFP = stackTop
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__frame"))
+	e.out.WriteString("    i32.wrap_i64\n")
+	fmt.Fprintf(&e.out, "    i32.const %d\n", hdr+hdrStackTop)
+	e.out.WriteString("    i32.load\n")
+	e.out.WriteString("    i64.extend_i32_u\n")
+	e.out.WriteString("    i64.store\n")
+	// nSlots at frame+8
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__frame"))
+	e.out.WriteString("    i64.const 8\n")
+	e.out.WriteString("    i64.add\n")
+	e.out.WriteString("    i32.wrap_i64\n")
+	fmt.Fprintf(&e.out, "    i64.const %d\n", slots)
+	e.out.WriteString("    i64.store\n")
+	// zero the slots (recycled frame memory holds stale words)
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__frame"))
+	e.out.WriteString("    i64.const 16\n")
+	e.out.WriteString("    i64.add\n")
+	e.out.WriteString("    i32.wrap_i64\n")
+	e.out.WriteString("    i32.const 0\n")
+	fmt.Fprintf(&e.out, "    i32.const %d\n", slots*8)
+	e.out.WriteString("    memory.fill\n")
+	// frameBump advance; stackTop = frame; fp = frame+16
+	fmt.Fprintf(&e.out, "    i32.const %d\n", hdr+hdrFrameBump)
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__frame"))
+	fmt.Fprintf(&e.out, "    i64.const %d\n", 16+slots*8)
+	e.out.WriteString("    i64.add\n")
+	e.out.WriteString("    i64.store\n")
+	fmt.Fprintf(&e.out, "    i32.const %d\n", hdr+hdrStackTop)
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__frame"))
+	e.out.WriteString("    i64.store\n")
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__frame"))
+	e.out.WriteString("    i64.const 16\n")
+	e.out.WriteString("    i64.add\n")
+	fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.watLocal("__fp"))
+	// Mirror parameters into their slots.
+	byIndex := make([]string, len(e.loc.index))
+	for name, idx := range e.loc.index {
+		byIndex[idx] = name
+	}
+	for idx := 0; idx < e.loc.params; idx++ {
+		fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__fp"))
+		fmt.Fprintf(&e.out, "    i64.const %d\n", idx*8)
+		e.out.WriteString("    i64.add\n")
+		e.out.WriteString("    i32.wrap_i64\n")
+		fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal(byIndex[idx]))
+		e.out.WriteString("    i64.store\n")
+	}
+}
+
+// emitFramePop unlinks the current frame: stackTop returns to the saved
+// frame and the bump pointer reclaims the region. Stack-neutral.
+func (e *watEmitter) emitFramePop() {
+	hdr := e.layout.hdrAddr
+	fmt.Fprintf(&e.out, "    i32.const %d\n", hdr+hdrStackTop)
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__fp"))
+	e.out.WriteString("    i64.const 16\n")
+	e.out.WriteString("    i64.sub\n")
+	e.out.WriteString("    i32.wrap_i64\n")
+	e.out.WriteString("    i64.load\n")
+	e.out.WriteString("    i64.store\n")
+	fmt.Fprintf(&e.out, "    i32.const %d\n", hdr+hdrFrameBump)
+	fmt.Fprintf(&e.out, "    local.get $%s\n", e.loc.watLocal("__fp"))
+	e.out.WriteString("    i64.const 16\n")
+	e.out.WriteString("    i64.sub\n")
+	e.out.WriteString("    i64.store\n")
+}
+
 func (e *watEmitter) emitBody(fn *mir.Function) {
 	e.emitDepthGuard()
+	e.emitFrameAlloc()
 	pc := e.loc.pc()
 	index := make(map[string]int, len(fn.Blocks))
 	for i, bb := range fn.Blocks {
@@ -654,6 +784,9 @@ func (e *watEmitter) emitBody(fn *mir.Function) {
 	e.i64Const(0)
 	e.localSetSlot(pc)
 	e.out.WriteString("    (loop $dispatch\n")
+	// GC safe point: at a block boundary the operand stack is empty and
+	// every live value is in a frame slot, a global, or the heap graph.
+	e.callHost("nil_gc_point")
 	e.out.WriteString("      (block $exit\n")
 	for i, bb := range fn.Blocks {
 		e.localGetSlot(pc)
@@ -668,6 +801,7 @@ func (e *watEmitter) emitBody(fn *mir.Function) {
 	e.out.WriteString("      )\n")
 	e.out.WriteString("    )\n")
 	// Falling out of the dispatch loop is a return of the caller's zero.
+	e.emitFramePop()
 	e.emitDepthDecrement()
 }
 
@@ -684,6 +818,7 @@ func (e *watEmitter) emitTerminator(fn *mir.Function, position int, index map[st
 	}
 	switch term := fn.Blocks[position].Terminator.(type) {
 	case mir.ReturnTerminator:
+		e.emitFramePop()
 		e.emitDepthDecrement()
 		if term.Value != nil {
 			e.emitOperand(term.Value)
@@ -875,7 +1010,9 @@ func (e *watEmitter) emitBoxLocal(i mir.BoxLocalInst) {
 		// the name goes through it (see boxedGlobals in layout.go).
 		fmt.Fprintf(&e.out, "    global.get $%s\n", e.layout.globalWAT[i.Name])
 		e.callHost("nil_cell_new")
-		fmt.Fprintf(&e.out, "    local.tee %s\n", e.loc.watName(i.Dest))
+		fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.watLocal("__spill"))
+		e.storeSpillToSlot(mustSlot(e.loc, i.Dest))
+		e.localGetSlot(mustSlot(e.loc, i.Dest))
 		fmt.Fprintf(&e.out, "    global.set $%s\n", e.layout.globalWAT[i.Name])
 		return
 	}
@@ -887,7 +1024,9 @@ func (e *watEmitter) emitBoxLocal(i mir.BoxLocalInst) {
 	}
 	e.localGetSlot(slot)
 	e.callHost("nil_cell_new")
-	fmt.Fprintf(&e.out, "    local.tee $%s\n", e.loc.watLocal(mustSlot(e.loc, i.Dest)))
+	fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.watLocal("__spill"))
+	e.storeSpillToSlot(mustSlot(e.loc, i.Dest))
+	e.localGetSlot(mustSlot(e.loc, i.Dest))
 	e.localSetSlot(slot)
 	e.loc.boxed[slot] = true
 }
@@ -1293,20 +1432,17 @@ func (c *Compiler) CompileToBinary(prog *mir.Program) ([]byte, error) {
 	buf.Write(funcSec)
 
 	// Memory section.
-	pages := uint64(1)
-	if need := uint64(len(layout.strings.bytes)/65536 + 1); need > pages {
-		pages = need
-	}
 	memorySec := encodeSection(5, func(b *bytes.Buffer) {
 		writeVarUint(b, 1)
 		b.WriteByte(0x00)
-		writeVarUint(b, pages)
+		writeVarUint(b, uint64(layout.initialPages))
 	})
 	buf.Write(memorySec)
 
-	// Global section: user globals, then the call-depth counter.
+	// Global section: user globals, the call-depth counter, then the
+	// immutable header-address global.
 	globalSec := encodeSection(6, func(b *bytes.Buffer) {
-		writeVarUint(b, uint64(len(layout.globals)+1))
+		writeVarUint(b, uint64(len(layout.globals)+2))
 		for range layout.globals {
 			b.WriteByte(vtI64)
 			b.WriteByte(0x01)
@@ -1319,12 +1455,18 @@ func (c *Compiler) CompileToBinary(prog *mir.Program) ([]byte, error) {
 		b.WriteByte(opI64Const)
 		writeVarInt(b, 0)
 		b.WriteByte(opEnd)
+		b.WriteByte(vtI32)
+		b.WriteByte(0x00)
+		b.WriteByte(opI32Const)
+		writeVarInt(b, int64(layout.hdrAddr))
+		b.WriteByte(opEnd)
 	})
 	buf.Write(globalSec)
 
-	// Export section.
+	// Export section. Globals are exported so the host GC can read them
+	// as roots; __nil_hdr locates the allocator header.
 	exportSec := encodeSection(7, func(b *bytes.Buffer) {
-		count := 3 + boolInt(prog.Main != nil)
+		count := 3 + boolInt(prog.Main != nil) + len(layout.globals) + 2
 		writeVarUint(b, uint64(count))
 		writeString(b, "memory")
 		b.WriteByte(0x02)
@@ -1340,6 +1482,17 @@ func (c *Compiler) CompileToBinary(prog *mir.Program) ([]byte, error) {
 		writeString(b, "__nil_abi")
 		b.WriteByte(0x00)
 		writeVarUint(b, uint64(layout.abiIdx))
+		for i := range layout.globals {
+			writeString(b, fmt.Sprintf("__nil_g%d", i))
+			b.WriteByte(0x03)
+			writeVarUint(b, uint64(i))
+		}
+		writeString(b, "__nil_depth")
+		b.WriteByte(0x03)
+		writeVarUint(b, uint64(layout.depthGlobal))
+		writeString(b, "__nil_hdr")
+		b.WriteByte(0x03)
+		writeVarUint(b, uint64(layout.hdrGlobal))
 	})
 	buf.Write(exportSec)
 
@@ -1363,19 +1516,30 @@ func (c *Compiler) CompileToBinary(prog *mir.Program) ([]byte, error) {
 	})
 	buf.Write(codeSec)
 
-	// Data section.
-	if len(layout.strings.bytes) > 0 {
-		dataSec := encodeSection(11, func(b *bytes.Buffer) {
-			writeVarUint(b, 1)
+	// Data section: string literals at 0, then the allocator header block.
+	dataSec := encodeSection(11, func(b *bytes.Buffer) {
+		segments := 1
+		if len(layout.strings.bytes) > 0 {
+			segments++
+		}
+		writeVarUint(b, uint64(segments))
+		if len(layout.strings.bytes) > 0 {
 			b.WriteByte(0x00)
 			b.WriteByte(opI32Const)
 			writeVarInt(b, 0)
 			b.WriteByte(opEnd)
 			writeVarUint(b, uint64(len(layout.strings.bytes)))
 			b.Write(layout.strings.bytes)
-		})
-		buf.Write(dataSec)
-	}
+		}
+		header := layout.headerInitBytes()
+		b.WriteByte(0x00)
+		b.WriteByte(opI32Const)
+		writeVarInt(b, int64(layout.hdrAddr))
+		b.WriteByte(opEnd)
+		writeVarUint(b, uint64(len(header)))
+		b.Write(header)
+	})
+	buf.Write(dataSec)
 
 	return buf.Bytes(), nil
 }
@@ -1500,14 +1664,41 @@ func (e *binEmitter) i64Const(v int64) {
 	writeVarInt(&e.out, v)
 }
 
+func (e *binEmitter) fpIndex() uint64 { return uint64(e.loc.index["__fp"]) }
+func (e *binEmitter) spillIndex() uint64 {
+	return uint64(e.loc.index["__spill"])
+}
+
+// Locals live in call-frame slots in linear memory (see emitFrameAlloc);
+// these are the binary mirrors of the WAT helpers.
 func (e *binEmitter) localGet(slot string) {
 	e.out.WriteByte(opLocalGet)
-	writeVarUint(&e.out, uint64(e.loc.index[slot]))
+	writeVarUint(&e.out, e.fpIndex())
+	e.i64Const(int64(e.loc.index[slot] * 8))
+	e.out.WriteByte(opI64Add)
+	e.out.WriteByte(opI32WrapI64)
+	e.out.WriteByte(opI64Load)
+	writeVarUint(&e.out, 3)
+	writeVarUint(&e.out, 0)
 }
 
 func (e *binEmitter) localSet(slot string) {
 	e.out.WriteByte(opLocalSet)
-	writeVarUint(&e.out, uint64(e.loc.index[slot]))
+	writeVarUint(&e.out, e.spillIndex())
+	e.storeSpillToSlot(slot)
+}
+
+func (e *binEmitter) storeSpillToSlot(slot string) {
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, e.fpIndex())
+	e.i64Const(int64(e.loc.index[slot] * 8))
+	e.out.WriteByte(opI64Add)
+	e.out.WriteByte(opI32WrapI64)
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, e.spillIndex())
+	e.out.WriteByte(opI64Store)
+	writeVarUint(&e.out, 3)
+	writeVarUint(&e.out, 0)
 }
 
 func (e *binEmitter) drop() { e.out.WriteByte(opDrop) }
@@ -1546,8 +1737,124 @@ func (e *binEmitter) emitDepthDecrement() {
 	writeVarUint(&e.out, uint64(e.layout.depthGlobal))
 }
 
+// emitFrameAlloc is the binary mirror of watEmitter.emitFrameAlloc.
+func (e *binEmitter) emitFrameAlloc() {
+	slots := len(e.loc.index)
+	hdr := e.layout.hdrAddr
+	frameIdx := uint64(e.loc.index["__frame"])
+	fpIdx := e.fpIndex()
+	loadI64At := func(addr uint32) {
+		e.i32Const(int64(addr))
+		e.out.WriteByte(opI32Load)
+		writeVarUint(&e.out, 2)
+		writeVarUint(&e.out, 0)
+		e.out.WriteByte(opI64ExtendI32U)
+	}
+	storeAtFramePlus := func(offset int64, value func()) {
+		e.out.WriteByte(opLocalGet)
+		writeVarUint(&e.out, frameIdx)
+		if offset != 0 {
+			e.i64Const(offset)
+			e.out.WriteByte(opI64Add)
+		}
+		e.out.WriteByte(opI32WrapI64)
+		value()
+		e.out.WriteByte(opI64Store)
+		writeVarUint(&e.out, 3)
+		writeVarUint(&e.out, 0)
+	}
+
+	loadI64At(hdr + hdrFrameBump)
+	e.out.WriteByte(opLocalSet)
+	writeVarUint(&e.out, frameIdx)
+
+	storeAtFramePlus(0, func() { loadI64At(hdr + hdrStackTop) })
+	storeAtFramePlus(8, func() { e.i64Const(int64(slots)) })
+
+	// zero slots
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, frameIdx)
+	e.i64Const(16)
+	e.out.WriteByte(opI64Add)
+	e.out.WriteByte(opI32WrapI64)
+	e.i32Const(0)
+	e.i32Const(int64(slots * 8))
+	e.out.WriteByte(0xfc)
+	e.out.WriteByte(0x0b)
+	e.out.WriteByte(0x00)
+
+	// frameBump = frame + 16 + slots*8
+	e.i32Const(int64(hdr + hdrFrameBump))
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, frameIdx)
+	e.i64Const(int64(16 + slots*8))
+	e.out.WriteByte(opI64Add)
+	e.out.WriteByte(opI64Store)
+	writeVarUint(&e.out, 3)
+	writeVarUint(&e.out, 0)
+
+	// stackTop = frame
+	e.i32Const(int64(hdr + hdrStackTop))
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, frameIdx)
+	e.out.WriteByte(opI64Store)
+	writeVarUint(&e.out, 3)
+	writeVarUint(&e.out, 0)
+
+	// fp = frame + 16
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, frameIdx)
+	e.i64Const(16)
+	e.out.WriteByte(opI64Add)
+	e.out.WriteByte(opLocalSet)
+	writeVarUint(&e.out, fpIdx)
+
+	// mirror parameters (param locals are slots 0..params-1)
+	for idx := 0; idx < e.loc.params; idx++ {
+		e.out.WriteByte(opLocalGet)
+		writeVarUint(&e.out, fpIdx)
+		e.i64Const(int64(idx * 8))
+		e.out.WriteByte(opI64Add)
+		e.out.WriteByte(opI32WrapI64)
+		e.out.WriteByte(opLocalGet)
+		writeVarUint(&e.out, uint64(idx))
+		e.out.WriteByte(opI64Store)
+		writeVarUint(&e.out, 3)
+		writeVarUint(&e.out, 0)
+	}
+}
+
+// emitFramePop is the binary mirror of watEmitter.emitFramePop.
+func (e *binEmitter) emitFramePop() {
+	hdr := e.layout.hdrAddr
+	fpIdx := e.fpIndex()
+	// stackTop = savedFP
+	e.i32Const(int64(hdr + hdrStackTop))
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, fpIdx)
+	e.i64Const(16)
+	e.out.WriteByte(opI64Sub)
+	e.out.WriteByte(opI32WrapI64)
+	e.out.WriteByte(opI64Load)
+	writeVarUint(&e.out, 3)
+	writeVarUint(&e.out, 0)
+	e.out.WriteByte(opI64Store)
+	writeVarUint(&e.out, 3)
+	writeVarUint(&e.out, 0)
+	// frameBump = fp - 16
+	e.i32Const(int64(hdr + hdrFrameBump))
+	e.out.WriteByte(opLocalGet)
+	writeVarUint(&e.out, fpIdx)
+	e.i64Const(16)
+	e.out.WriteByte(opI64Sub)
+	e.out.WriteByte(opI64Store)
+	writeVarUint(&e.out, 3)
+	writeVarUint(&e.out, 0)
+}
+
 func (e *binEmitter) emitBody(fn *mir.Function) {
 	e.emitDepthGuard()
+	e.emitFrameAlloc()
 	pc := e.loc.pc()
 	index := make(map[string]int, len(fn.Blocks))
 	for i, bb := range fn.Blocks {
@@ -1557,6 +1864,7 @@ func (e *binEmitter) emitBody(fn *mir.Function) {
 	e.localSet(pc)
 	e.out.WriteByte(opLoop)
 	e.out.WriteByte(btEmpty)
+	e.callHost("nil_gc_point")
 	e.out.WriteByte(opBlock)
 	e.out.WriteByte(btEmpty)
 	for i, bb := range fn.Blocks {
@@ -1574,6 +1882,7 @@ func (e *binEmitter) emitBody(fn *mir.Function) {
 	e.out.WriteByte(opEnd)
 	e.out.WriteByte(opEnd)
 	// Falling out of the dispatch loop is a return of the caller's zero.
+	e.emitFramePop()
 	e.emitDepthDecrement()
 }
 
@@ -1589,6 +1898,7 @@ func (e *binEmitter) emitTerminator(fn *mir.Function, position int, index map[st
 	}
 	switch term := fn.Blocks[position].Terminator.(type) {
 	case mir.ReturnTerminator:
+		e.emitFramePop()
 		e.emitDepthDecrement()
 		if term.Value != nil {
 			e.emitOperand(term.Value)
@@ -1777,8 +2087,10 @@ func (e *binEmitter) emitBoxLocal(i mir.BoxLocalInst) {
 		e.out.WriteByte(opGlobalGet)
 		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
 		e.callHost("nil_cell_new")
-		e.out.WriteByte(opLocalTee)
-		writeVarUint(&e.out, uint64(e.loc.index[mustSlot(e.loc, i.Dest)]))
+		e.out.WriteByte(opLocalSet)
+		writeVarUint(&e.out, e.spillIndex())
+		e.storeSpillToSlot(mustSlot(e.loc, i.Dest))
+		e.localGet(mustSlot(e.loc, i.Dest))
 		e.out.WriteByte(opGlobalSet)
 		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
 		return
@@ -1792,8 +2104,10 @@ func (e *binEmitter) emitBoxLocal(i mir.BoxLocalInst) {
 	}
 	e.localGet(slot)
 	e.callHost("nil_cell_new")
-	e.out.WriteByte(opLocalTee)
-	writeVarUint(&e.out, uint64(e.loc.index[dest]))
+	e.out.WriteByte(opLocalSet)
+	writeVarUint(&e.out, e.spillIndex())
+	e.storeSpillToSlot(dest)
+	e.localGet(dest)
 	e.localSet(slot)
 	e.loc.boxed[slot] = true
 }

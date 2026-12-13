@@ -1,6 +1,6 @@
 # WebAssembly Host ABI
 
-**Status:** experimental, version 2.
+**Status:** experimental, version 3.
 
 NilLang compiles MIR directly to a standard WebAssembly module. The module
 contains the program's control flow, functions, globals and string data; the
@@ -20,28 +20,49 @@ representation `runtime/core/include/nil.h` calls `NilValue`:
 | `1` | false | none |
 | `2` | true | none |
 | `3` | integer | the integer, when its low three bits are clear |
-| `4` | pointer | a host heap handle |
+| `4` | pointer | byte offset of an object in linear memory |
 
 An integer whose low three bits are not clear is boxed: the word is a pointer
 to an integer box. This is `nil_int_new`'s rule in the C runtime, kept rather
 than re-invented so the two runtimes agree about what an inline integer is.
 Floats are always boxed.
 
-The host heap holds strings, arrays, maps, floats, integer boxes, closures,
-shared cells, Optionals, Results, signals, stores and reactive arrays. It is a
-host-side arena: the module exports no roots, so the host cannot reclaim. A
-long-running application should re-instantiate the module to reset the arena.
-A future linear-memory heap with a collector is a separate milestone; it is
-not hidden behind this one.
+### The collected heap
+
+Objects live in the module's linear memory, in the same layout family as the
+C runtime's (a 16-byte header — kind, length, total size, flags — then the
+payload; kind numbers mirror `NIL_OBJ_*`, plus two internal buffer kinds the
+growable array/map indirection needs). Growable structures point at buffer
+objects, so growing one never moves the object a program holds.
+
+Memory regions, set up by an initial header block the emitter writes after
+the string data (its address is the exported `__nil_hdr` global): the header
+itself (bump pointer, free-list head, frame bump, stack top, region bases),
+the user globals' mirrors as exported WASM globals, a fixed call-frame
+region, then the heap, which grows memory on demand.
+
+Locals live in call-frame slots in that frame region, linked through the
+header's stack chain — which is what makes precise collection possible.
+The host collects at safe points the module calls at block boundaries
+(`nil_gc_point`, where the operand stack is empty and every live word is in
+a frame slot, an exported global, the literal cache, or reachable from
+those through the heap graph): mark from those roots, sweep the bump range
+onto a free list the allocator reuses first-fit. A long-running program's
+memory is bounded by its live data, not its allocation history — pinned by
+`TestWasmHeapCollectsGarbage`. Replacing the previous host-side arena is an
+ABI break: this is version 3, and hosts refuse earlier modules by version.
 
 ## 2. Exports
 
 | export | signature | meaning |
 |---|---|---|
-| `memory` | linear memory | static string bytes |
+| `memory` | linear memory | string data, allocator header, call frames and the heap |
 | `main` | `() -> i64` | program entry; the value is a tagged word |
 | `__nil_invoke` | `(i32, i64, i64) -> i64` | closure dispatcher: function id, closure handle, argument array |
-| `__nil_abi` | `() -> i32` | host ABI version, currently `2` |
+| `__nil_abi` | `() -> i32` | host ABI version, currently `3` |
+| `__nil_hdr` | `i32` global | byte address of the allocator/frame header |
+| `__nil_depth` | `i64` global | call-depth counter (a GC root) |
+| `__nil_g<i>` | `i64` global per top-level binding | GC roots, read by the collector |
 
 A host must call `__nil_abi` and refuse a module whose version it does not
 implement. `nil_runtime.js` does this in `attach`.
@@ -82,6 +103,7 @@ the emitters and the runtime share it through one table
 | `nil_task_new` | `(i64) -> i64` | evaluate a task closure eagerly; the settled value in a future (ABI v2) |
 | `nil_await` | `(i64) -> i64` | read a future's settled value |
 | `nil_panic` | `(i32, i32) -> ()` | abort with a message |
+| `nil_gc_point` | `() -> ()` | collection safe point at block boundaries (ABI v3) |
 
 `nil_builtin` dispatches by name so adding a builtin does not change the import
 list. The emitter refuses an unknown builtin at compile time; the runtime never
@@ -147,7 +169,10 @@ machine without a WASM host still builds the project.
 - `task` bodies evaluate eagerly at creation and carry their settled value in a future (ABI v2); see `CONCURRENCY.md` for the scheduling and fault-timing differences from the Go engines. `cancel()` is not lowered.
 - Components and the declarative UI pipeline are outside the corpus.
 - FFI crossings are not part of the WASM ABI; a WASM module cannot call C.
-- The host heap is an arena, not a collected heap.
+- The heap is collected at block-boundary safe points (§1), so allocation
+  inside one long-running block grows memory until the next safe point;
+  the frame region is fixed at 4 MiB, far beyond what the 1024-frame
+  call-depth cap can use.
 - `sleep` is virtual (see §4): it advances the host clock rather than
   blocking the thread, and `time()` follows it once called.
 - Call depth is capped at 1024 frames, as in every other engine: each

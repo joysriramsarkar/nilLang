@@ -2,39 +2,31 @@
  *
  * This file is the host half of a NilLang WASM module. The module imports the
  * `env.nil_*` functions below, exports linear `memory`, `main`, the closure
- * dispatcher `__nil_invoke` and the ABI marker `__nil_abi`, and this script
- * implements the tagged value runtime those imports name.
+ * dispatcher `__nil_invoke`, the ABI marker `__nil_abi`, its allocator header
+ * address `__nil_hdr`, its call-depth counter and every user global (the last
+ * three so the collector can read them as roots), and this script implements
+ * the tagged value runtime those imports name.
  *
- * The value word is the same one the C runtime calls NilValue: three low bits
- * carry the kind, the rest the payload. Integers are inline when their low
- * three bits are clear; otherwise they live in a box on the host heap. Strings,
- * arrays, maps, closures, cells, Optionals and Results are host objects named
- * by pointer words. Keeping the heap in the host is what lets the WASM module
- * stay a real module of the program's control flow without also embedding an
- * allocator and a collector; docs/spec/WASM.md is the contract.
+ * Values are tagged words (the same NilValue the C runtime uses): the low
+ * three bits name the kind, the rest is the payload. Pointer words name
+ * objects in the module's own linear memory — header {kind, length, size,
+ * flags} followed by a payload — never host objects. The host allocates,
+ * reads and writes them through DataView, and collects themPrecisely:
+ * marking from the exported globals, the call-frame stack in memory (locals
+ * live in frame slots there), the literal cache, and the heap graph itself,
+ * at safe points the module calls at block boundaries where the operand
+ * stack is empty. Sweeping rebuilds a free list the bump allocator reuses,
+ * so a long run's memory stays bounded by its live data rather than its
+ * allocation history. docs/spec/WASM.md is the contract.
  *
  * It has no dependencies and tolerates both browsers and Node: every
  * browser-only surface is feature-checked before use.
- *
- * Usage:
- *
- *   <script src="nil_runtime.js"></script>
- *   <script>
- *     NilRuntime.mount("#nil-app");
- *     WebAssembly.instantiateStreaming(fetch("app.wasm"),
- *       NilRuntime.makeImportObject()).then(({instance}) => {
- *       NilRuntime.attach(instance);
- *       NilRuntime.log("result: " + NilRuntime.inspect(instance.exports.main()));
- *     });
- *   </script>
  */
 (function (global) {
   "use strict";
 
   var decoder =
     typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
-  var encoder =
-    typeof TextEncoder !== "undefined" ? new TextEncoder("utf-8") : null;
 
   /* -- tagged words ------------------------------------------------ */
 
@@ -44,50 +36,38 @@
   var TAG_TRUE = 2n;
   var TAG_INT = 3n;
   var TAG_PTR = 4n;
-  var WASM_ABI = 2;
+  var WASM_ABI = 3;
 
   var NIL = 0n;
   var FALSE = 1n;
   var TRUE = 2n;
 
+  /* Object kinds, mirroring runtime/core/include/nil.h plus the two buffer
+   * kinds the indirection for growable arrays/maps needs. */
+  var K_STR = 1;
+  var K_ARR = 2;
+  var K_MAP = 3;
+  var K_FN = 4;
+  var K_INTBOX = 5;
+  var K_FLOATBOX = 6;
+  var K_OPT = 7;
+  var K_RES = 8;
+  var K_CELL = 9;
+  var K_SIGNAL = 10;
+  var K_FUTURE = 11;
+  var K_ARRBUF = 12;
+  var K_MAPBUF = 13;
+  var K_STORE = 14;
+  var K_RARR = 15;
+
+  var KIND_NAMES = {
+    1: "str", 2: "arr", 3: "map", 4: "fn", 5: "int", 6: "float", 7: "opt",
+    8: "res", 9: "cell", 10: "signal", 11: "future", 12: "arrbuf",
+    13: "mapbuf", 14: "store", 15: "rarr",
+  };
+
   function asInt64(value) {
     return BigInt.asIntN(64, BigInt(value));
-  }
-
-  function wordOfInt(value) {
-    var v = asInt64(value);
-    if ((v & TAG_MASK) === 0n) {
-      return v | TAG_INT;
-    }
-    return ptr({ k: "int", v: v });
-  }
-
-  function wordOfFloat(value) {
-    return ptr({ k: "float", v: Number(value) });
-  }
-
-  function wordOfBool(value) {
-    return value ? TRUE : FALSE;
-  }
-
-  function wordOfString(value) {
-    return ptr({ k: "str", v: String(value) });
-  }
-
-  function wordOfArray(items) {
-    return ptr({ k: "arr", v: items || [] });
-  }
-
-  function wordOfMap(entries) {
-    return ptr({ k: "map", v: entries || new Map() });
-  }
-
-  function wordOfOptional(has, value) {
-    return ptr({ k: "opt", has: !!has, v: value || NIL });
-  }
-
-  function wordOfResult(ok, value) {
-    return ptr({ k: "res", ok: !!ok, v: value || NIL });
   }
 
   function tagOf(word) {
@@ -98,30 +78,427 @@
     return tagOf(word) === TAG_PTR;
   }
 
-  function isNil(word) {
-    return word === NIL;
+  function ptrWord(addr) {
+    return (BigInt(addr) << 3n) | TAG_PTR;
   }
 
-  /* -- heap -------------------------------------------------------- */
-
-  /*
-   * _heap is an arena. Every value a program allocates is appended and lives
-   * for the run; the host has no way to see the module's roots, so it cannot
-   * reclaim. Short-lived programs (the browser page's main, a conformance
-   * case) are the target. A long-running server should reset by re-instantiating
-   * the module. This limit is stated rather than hidden.
-   */
-  var _heap = [undefined];
-
-  function ptr(object) {
-    _heap.push(object);
-    return (BigInt(_heap.length - 1) << 3n) | TAG_PTR;
+  function addrOf(word) {
+    return isPtr(word) ? Number(BigInt(word) >> 3n) : -1;
   }
 
-  function objectOf(word) {
-    if (!isPtr(word)) return null;
-    var index = Number(BigInt(word) >> 3n);
-    return _heap[index] || null;
+  /* -- linear memory access ---------------------------------------- */
+
+  // Views are fetched fresh per access: growing memory detaches the old
+  // buffer, and a cached view would silently read the detached copy.
+  function dv() {
+    return new DataView(NilRuntime._memory.buffer);
+  }
+
+  function by() {
+    return new Uint8Array(NilRuntime._memory.buffer);
+  }
+
+  function hLoadI64(addr) {
+    return dv().getBigInt64(addr, true);
+  }
+
+  function hStoreI64(addr, value) {
+    dv().setBigInt64(addr, asInt64(value), true);
+  }
+
+  function hLoadU32(addr) {
+    return dv().getUint32(addr, true);
+  }
+
+  function hStoreU32(addr, value) {
+    dv().setUint32(addr, value >>> 0, true);
+  }
+
+  function hLoadF64(addr) {
+    return dv().getFloat64(addr, true);
+  }
+
+  function hStoreF64(addr, value) {
+    dv().setFloat64(addr, value, true);
+  }
+
+  var _hdrAddr = 0;
+  var _heapStart = 0;
+  var _frameStart = 0;
+  var _liveAfterCollect = 0;
+  var _freeBytes = 0;
+
+  function hdrField(offset) {
+    return Number(hLoadI64(_hdrAddr + offset));
+  }
+
+  function setHdrField(offset, value) {
+    hStoreI64(_hdrAddr + offset, BigInt(value));
+  }
+
+  /* -- allocation --------------------------------------------------- */
+
+  function align8(n) {
+    return (n + 7) & ~7;
+  }
+
+  var _allocBlockSize = 0;
+
+  // allocRaw returns a zeroed block of at least `total` bytes (a multiple
+  // of 8, at least 24): first fit from the free list (splitting when the
+  // remainder is a usable block), else bump allocation with memory.grow
+  // as needed. It records the whole consumed block size in
+  // _allocBlockSize: an exact-fit free block is consumed whole, and the
+  // sweep walks by recorded sizes, so the header must carry the consumed
+  // size, not the requested one. Free blocks link through the i64 at +16;
+  // their size lives at +8, the same offset a live object's totalSize uses.
+  function allocRaw(total) {
+    var prev = 0;
+    var addr = hdrField(8);
+    var steps = 0;
+    while (addr !== 0) {
+      if (++steps > 200000) {
+        throw new Error(
+          "free list runaway: head=" + hdrField(8) + " prev=" + prev +
+          " addr=" + addr + " size=" + hLoadU32(addr + 8) +
+          " next=" + hLoadI64(addr + 16) + " total=" + total,
+        );
+      }
+      if (addr < _heapStart || addr + 24 > hdrField(0)) {
+        throw new Error(
+          "free list corrupt: addr=" + addr + " prev=" + prev +
+          " head=" + hdrField(8) + " bump=" + hdrField(0),
+        );
+      }
+      if (hLoadU32(addr) !== 0) {
+        throw new Error(
+          "free list contains a live block: addr=" + addr +
+          " kind=" + hLoadU32(addr) + " size=" + hLoadU32(addr + 8),
+        );
+      }
+      var size = hLoadU32(addr + 8);
+      var next = Number(hLoadI64(addr + 16));
+      if (size >= total) {
+        // A split remainder must hold a header plus the next pointer
+        // (24 bytes); a smaller remainder would overwrite the following
+        // block's header when its link is written.
+        _allocBlockSize = size - total >= 24 ? total : size;
+        _freeBytes -= _allocBlockSize;
+        if (size - total >= 24) {
+          var rem = addr + total;
+          hStoreU32(rem, 0);
+          hStoreU32(rem + 8, size - total);
+          hStoreI64(rem + 16, BigInt(next));
+          if (prev === 0) {
+            setHdrField(8, rem);
+          } else {
+            hStoreI64(prev + 16, BigInt(rem));
+          }
+        } else if (prev === 0) {
+          setHdrField(8, next);
+        } else {
+          hStoreI64(prev + 16, BigInt(next));
+        }
+        by().fill(0, addr, addr + total);
+        return addr;
+      }
+      prev = addr;
+      addr = next;
+    }
+    var bump = hdrField(0);
+    var need = bump + total - NilRuntime._memory.buffer.byteLength;
+    if (need > 0) {
+      var pages = Math.ceil(need / 65536);
+      if (NilRuntime._memory.grow(pages) < 0) {
+        throw new Error("out of memory growing the WASM heap");
+      }
+      bump = hdrField(0);
+    }
+    setHdrField(0, bump + total);
+    by().fill(0, bump, bump + total);
+    _allocBlockSize = total;
+    return bump;
+  }
+
+  function allocObject(kind, length, payloadBytes) {
+    var requested = align8(16 + payloadBytes);
+    var addr = allocRaw(requested);
+    var total = _allocBlockSize || requested;
+    _allocBlockSize = 0;
+    hStoreU32(addr, kind);
+    hStoreU32(addr + 4, length);
+    hStoreU32(addr + 8, total);
+    hStoreU32(addr + 12, 0);
+    return addr;
+  }
+
+  /* -- garbage collection ------------------------------------------- */
+
+  // Roots: exported globals (user globals by index, the depth counter),
+  // every live call frame's slots (frames link through the header's stack
+  // chain), and the literal cache. Marking then follows the heap graph.
+  // Sweeping walks the bump range by object sizes and threads the free
+  // list through the dead. Collection runs only from nil_gc_point, which
+  // the module calls at block boundaries — operand stack empty, every
+  // live value in a slot, a global, or the graph — so no root can be
+  // hiding in a register or on the WASM stack.
+  function collectGarbage() {
+    var bump = hdrField(0);
+    var marked = new Set();
+    var stack = [];
+
+    function pushWord(word) {
+      if (typeof word !== "bigint") return;
+      if ((word & TAG_MASK) !== TAG_PTR) return;
+      var addr = Number(word >> 3n);
+      if (addr >= _heapStart && addr < bump) {
+        stack.push(addr);
+      }
+    }
+
+    var exports = NilRuntime._instance.exports;
+    for (var key in exports) {
+      if (key.indexOf("__nil_g") === 0 || key === "__nil_depth") {
+        var exported = exports[key];
+        if (exported && typeof exported.value !== "undefined") {
+          pushWord(exported.value);
+        }
+      }
+    }
+    NilRuntime._strings.forEach(function (word) {
+      pushWord(word);
+    });
+
+    var frame = hdrField(24);
+    var guard = 0;
+    while (frame !== 0 && guard++ < 100000) {
+      var slots = Number(hLoadI64(frame + 8));
+      for (var i = 0; i < slots; i++) {
+        pushWord(hLoadI64(frame + 16 + i * 8));
+      }
+      frame = Number(hLoadI64(frame));
+    }
+
+    function pushField(addr, offset) {
+      pushWord(hLoadI64(addr + offset));
+    }
+
+    while (stack.length > 0) {
+      var addr = stack.pop();
+      if (marked.has(addr)) continue;
+      var kind = hLoadU32(addr);
+      if (kind < 1 || kind > 15) continue;
+      marked.add(addr);
+      hStoreU32(addr + 12, hLoadU32(addr + 12) | 1);
+      switch (kind) {
+        case K_OPT:
+        case K_RES:
+        case K_CELL:
+        case K_SIGNAL:
+        case K_FUTURE:
+        case K_STORE:
+          pushField(addr, 16);
+          break;
+        case K_ARR:
+        case K_RARR:
+        case K_FN:
+        case K_MAP:
+          pushField(addr, 24);
+          if (kind === K_MAP) pushField(addr, 32);
+          break;
+        case K_ARRBUF:
+        case K_MAPBUF: {
+          var words = hLoadU32(addr + 4);
+          for (var j = 0; j < words; j++) {
+            pushField(addr, 16 + j * 8);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    var live = 0;
+    var freeBytes = 0;
+    var freeHead = 0;
+    var cursor = _heapStart;
+    while (cursor < bump) {
+      var size = hLoadU32(cursor + 8);
+      if (size < 16 || cursor + size > bump) {
+        throw new Error(
+          "heap corrupt at sweep: cursor=" + cursor + " size=" + size +
+          " kind=" + hLoadU32(cursor) + " len=" + hLoadU32(cursor + 4) +
+          " bump=" + bump,
+        );
+      }
+      if (marked.has(cursor)) {
+        live += size;
+        hStoreU32(cursor + 12, hLoadU32(cursor + 12) & ~1);
+      } else {
+        freeBytes += size;
+        hStoreU32(cursor, 0);
+        hStoreI64(cursor + 16, BigInt(freeHead));
+        freeHead = cursor;
+      }
+      cursor += size;
+    }
+    setHdrField(8, freeHead);
+    _freeBytes = freeBytes;
+    _liveAfterCollect = live;
+  }
+
+  function maybeCollect() {
+    // Net used excludes free-list bytes: the bump pointer never moves back
+    // after a sweep, so measuring it alone would re-collect at every safe
+    // point forever. Live-plus-growth is what the trigger must see.
+    var used = hdrField(0) - _heapStart - _freeBytes;
+    if (used > 1048576 && used > 2 * _liveAfterCollect) {
+      collectGarbage();
+    }
+  }
+
+  /* -- UTF-8 -------------------------------------------------------- */
+
+  function utf8Encode(text) {
+    var bytes = [];
+    for (var i = 0; i < text.length; ) {
+      var cp = text.codePointAt(i);
+      i += cp > 0xffff ? 2 : 1;
+      if (cp < 0x80) {
+        bytes.push(cp);
+      } else if (cp < 0x800) {
+        bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+      } else if (cp < 0x10000) {
+        bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      } else {
+        bytes.push(
+          0xf0 | (cp >> 18),
+          0x80 | ((cp >> 12) & 0x3f),
+          0x80 | ((cp >> 6) & 0x3f),
+          0x80 | (cp & 0x3f),
+        );
+      }
+    }
+    return Uint8Array.from(bytes);
+  }
+
+  function utf8Decode(bytes) {
+    if (decoder) {
+      return decoder.decode(bytes);
+    }
+    var out = "";
+    var i = 0;
+    while (i < bytes.length) {
+      var b0 = bytes[i];
+      var cp;
+      var step;
+      if (b0 < 0x80) {
+        cp = b0;
+        step = 1;
+      } else if ((b0 & 0xe0) === 0xc0) {
+        cp = ((b0 & 0x1f) << 6) | (bytes[i + 1] & 0x3f);
+        step = 2;
+      } else if ((b0 & 0xf0) === 0xe0) {
+        cp = ((b0 & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f);
+        step = 3;
+      } else {
+        cp =
+          ((b0 & 0x07) << 18) |
+          ((bytes[i + 1] & 0x3f) << 12) |
+          ((bytes[i + 2] & 0x3f) << 6) |
+          (bytes[i + 3] & 0x3f);
+        step = 4;
+      }
+      out += String.fromCodePoint(cp);
+      i += step;
+    }
+    return out;
+  }
+
+  /* -- constructors --------------------------------------------------- */
+
+  function wordOfInt(value) {
+    var v = asInt64(value);
+    if ((v & TAG_MASK) === 0n) {
+      return v | TAG_INT;
+    }
+    var addr = allocObject(K_INTBOX, 0, 8);
+    hStoreI64(addr + 16, v);
+    return ptrWord(addr);
+  }
+
+  function wordOfFloat(value) {
+    var addr = allocObject(K_FLOATBOX, 0, 8);
+    hStoreF64(addr + 16, Number(value));
+    return ptrWord(addr);
+  }
+
+  function wordOfBool(value) {
+    return value ? TRUE : FALSE;
+  }
+
+  function allocStringBytes(bytes) {
+    var addr = allocObject(K_STR, bytes.length, bytes.length + 1);
+    by().set(bytes, addr + 16);
+    by()[addr + 16 + bytes.length] = 0;
+    return ptrWord(addr);
+  }
+
+  function wordOfString(text) {
+    return allocStringBytes(utf8Encode(String(text)));
+  }
+
+  function allocArrayObject(kind, capacity) {
+    var cap = Math.max(1, capacity | 0);
+    var buf = allocObject(K_ARRBUF, cap, cap * 8);
+    var addr = allocObject(kind, 0, 16);
+    hStoreI64(addr + 16, BigInt(cap));
+    hStoreI64(addr + 24, ptrWord(buf));
+    return addr;
+  }
+
+  function wordOfArray(items) {
+    var addr = allocArrayObject(K_ARR, items.length);
+    hStoreU32(addr + 4, items.length);
+    for (var i = 0; i < items.length; i++) {
+      hStoreI64(addrOf(hLoadI64(addr + 24)) + 16 + i * 8, items[i]);
+    }
+    return ptrWord(addr);
+  }
+
+  function allocMapObject(capacityHint) {
+    var cap = 4;
+    var asked = Math.max(0, capacityHint | 0);
+    while (cap < asked * 2) cap *= 2;
+    var pairs = allocObject(K_MAPBUF, cap * 2, cap * 16);
+    var order = allocObject(K_ARRBUF, cap, cap * 8);
+    var addr = allocObject(K_MAP, 0, 24);
+    hStoreI64(addr + 16, BigInt(cap));
+    hStoreI64(addr + 24, ptrWord(pairs));
+    hStoreI64(addr + 32, ptrWord(order));
+    return addr;
+  }
+
+  function wordOfOptional(has, value) {
+    var addr = allocObject(K_OPT, 0, 16);
+    hStoreI64(addr + 16, value || NIL);
+    hStoreI64(addr + 24, has ? 1n : 0n);
+    return ptrWord(addr);
+  }
+
+  function wordOfResult(ok, value) {
+    var addr = allocObject(K_RES, 0, 16);
+    hStoreI64(addr + 16, value || NIL);
+    hStoreI64(addr + 24, ok ? 1n : 0n);
+    return ptrWord(addr);
+  }
+
+  /* -- readers --------------------------------------------------------- */
+
+  function kindNumOf(word) {
+    if (!isPtr(word)) return 0;
+    return hLoadU32(addrOf(word));
   }
 
   function kindOf(word) {
@@ -129,8 +506,7 @@
     if (tag === TAG_NIL) return "nil";
     if (tag === TAG_FALSE || tag === TAG_TRUE) return "bool";
     if (tag === TAG_INT) return "int";
-    var object = objectOf(word);
-    return object ? object.k : "unknown";
+    return KIND_NAMES[kindNumOf(word)] || "unknown";
   }
 
   function intValueOf(word) {
@@ -138,14 +514,16 @@
     if (tag === TAG_INT) {
       return asInt64(BigInt(word) & ~TAG_MASK);
     }
-    var object = objectOf(word);
-    if (object && object.k === "int") return object.v;
+    if (isPtr(word) && kindNumOf(word) === K_INTBOX) {
+      return asInt64(hLoadI64(addrOf(word) + 16));
+    }
     return null;
   }
 
   function floatValueOf(word) {
-    var object = objectOf(word);
-    if (object && object.k === "float") return object.v;
+    if (isPtr(word) && kindNumOf(word) === K_FLOATBOX) {
+      return hLoadF64(addrOf(word) + 16);
+    }
     var integer = intValueOf(word);
     return integer === null ? null : Number(integer);
   }
@@ -155,12 +533,21 @@
   }
 
   function isFloat(word) {
-    var object = objectOf(word);
-    return !!(object && object.k === "float");
+    return isPtr(word) && kindNumOf(word) === K_FLOATBOX;
   }
 
   function isNumber(word) {
     return isInt(word) || isFloat(word);
+  }
+
+  function objectLen(word) {
+    return hLoadU32(addrOf(word) + 4);
+  }
+
+  function heapText(word) {
+    var addr = addrOf(word);
+    var len = hLoadU32(addr + 4);
+    return utf8Decode(by().subarray(addr + 16, addr + 16 + len));
   }
 
   function truthy(word) {
@@ -168,19 +555,23 @@
     if (tag === TAG_NIL || tag === TAG_FALSE) return false;
     if (tag === TAG_TRUE) return true;
     if (tag === TAG_INT) return intValueOf(word) !== 0n;
-    var object = objectOf(word);
-    if (!object) return false;
-    switch (object.k) {
-      case "str":
-        return object.v.length > 0;
-      case "arr":
-      case "rarr":
-        return object.v.length > 0;
-      case "map":
-      case "store":
-        return object.v.size > 0;
-      case "float":
-        return object.v !== 0 && object.v === object.v;
+    var addr = addrOf(word);
+    if (addr < 0) return false;
+    switch (hLoadU32(addr)) {
+      case K_STR:
+      case K_ARR:
+      case K_RARR:
+      case K_MAPBUF:
+        return objectLen(word) > 0;
+      case K_MAP:
+      case K_STORE:
+        return mapCount(mapAddrOf(word)) > 0;
+      case K_FLOATBOX: {
+        var number = hLoadF64(addr + 16);
+        return number !== 0 && number === number;
+      }
+      case K_ARRBUF:
+        return objectLen(word) > 0;
       default:
         return true;
     }
@@ -207,48 +598,190 @@
     if (tag === TAG_FALSE) return "false";
     if (tag === TAG_TRUE) return "true";
     if (tag === TAG_INT) return intValueOf(word).toString();
-    var object = objectOf(word);
-    if (!object) return "null";
-    switch (object.k) {
-      case "int":
-        return object.v.toString();
-      case "float":
-        return formatFloat(object.v);
-      case "str":
-        return object.v;
-      case "arr":
-      case "rarr":
-        return "[" + object.v.map(inspect).join(", ") + "]";
-      case "map": {
+    var addr = addrOf(word);
+    if (addr < 0) return "null";
+    switch (hLoadU32(addr)) {
+      case K_INTBOX:
+        return asInt64(hLoadI64(addr + 16)).toString();
+      case K_FLOATBOX:
+        return formatFloat(hLoadF64(addr + 16));
+      case K_STR:
+        return heapText(word);
+      case K_ARR:
+      case K_RARR: {
+        var items = [];
+        for (var i = 0; i < arrLen(addr); i++) {
+          items.push(inspect(arrGetByAddr(addr, i)));
+        }
+        return "[" + items.join(", ") + "]";
+      }
+      case K_MAP:
+      case K_STORE: {
+        var mapAddr = mapAddrOf(word);
         var pairs = [];
-        object.v.forEach(function (entry) {
-          pairs.push(inspect(entry.key) + ": " + inspect(entry.value));
-        });
+        for (var oi = 0; oi < mapCount(mapAddr); oi++) {
+          var slot = mapSlotAt(mapAddr, oi);
+          pairs.push(
+            inspect(mapPairWord(mapAddr, slot, 0)) +
+              ": " +
+              inspect(mapPairWord(mapAddr, slot, 1)),
+          );
+        }
         return "{" + pairs.join(", ") + "}";
       }
-      case "store": {
-        var stored = [];
-        object.v.forEach(function (entry) {
-          stored.push(inspect(entry.key) + ": " + inspect(entry.value));
-        });
-        return "{" + stored.join(", ") + "}";
-      }
-      case "opt":
-        return object.has ? "Some(" + inspect(object.v) + ")" : "None";
-      case "res":
-        return object.ok
-          ? "Ok(" + inspect(object.v) + ")"
-          : "Err(" + inspect(object.v) + ")";
-      case "cell":
-        return inspect(object.v);
-      case "fn":
+      case K_OPT:
+        return hLoadI64(addr + 24) !== 0n
+          ? "Some(" + inspect(hLoadI64(addr + 16)) + ")"
+          : "None";
+      case K_RES:
+        return hLoadI64(addr + 24) !== 0n
+          ? "Ok(" + inspect(hLoadI64(addr + 16)) + ")"
+          : "Err(" + inspect(hLoadI64(addr + 16)) + ")";
+      case K_CELL:
+      case K_SIGNAL:
+      case K_FUTURE:
+        return inspect(hLoadI64(addr + 16));
+      case K_FN:
         return "fn";
-      case "signal":
-      case "future":
-        return inspect(object.v);
       default:
         return "object";
     }
+  }
+
+  /* -- arrays (by address) ------------------------------------------- */
+
+  function arrLen(addr) {
+    return hLoadU32(addr + 4);
+  }
+
+  function arrCap(addr) {
+    return Number(hLoadI64(addr + 16));
+  }
+
+  function arrBufAddr(addr) {
+    return addrOf(hLoadI64(addr + 24));
+  }
+
+  function arrGetByAddr(addr, index) {
+    return hLoadI64(arrBufAddr(addr) + 16 + index * 8);
+  }
+
+  function arrSetByAddr(addr, index, word) {
+    hStoreI64(arrBufAddr(addr) + 16 + index * 8, word);
+  }
+
+  function growArrayBuffer(addr) {
+    var cap = arrCap(addr);
+    var newCap = Math.max(1, cap * 2);
+    var len = arrLen(addr);
+    var oldBuf = arrBufAddr(addr);
+    var buf = allocObject(K_ARRBUF, newCap, newCap * 8);
+    for (var i = 0; i < len; i++) {
+      hStoreI64(buf + 16 + i * 8, hLoadI64(oldBuf + 16 + i * 8));
+    }
+    hStoreI64(addr + 16, BigInt(newCap));
+    hStoreI64(addr + 24, ptrWord(buf));
+  }
+
+  function pushInPlace(addr, word) {
+    var len = arrLen(addr);
+    if (len >= arrCap(addr)) {
+      growArrayBuffer(addr);
+    }
+    arrSetByAddr(addr, len, word);
+    hStoreU32(addr + 4, len + 1);
+  }
+
+  function arrayWords(word) {
+    var addr = addrOf(word);
+    var out = [];
+    for (var i = 0; i < arrLen(addr); i++) {
+      out.push(arrGetByAddr(addr, i));
+    }
+    return out;
+  }
+
+  /* -- maps (by address) ----------------------------------------------- */
+
+  function mapAddrOf(word) {
+    var addr = addrOf(word);
+    if (addr < 0) return -1;
+    var kind = hLoadU32(addr);
+    if (kind === K_MAP) return addr;
+    if (kind === K_STORE) return addrOf(hLoadI64(addr + 16));
+    return -1;
+  }
+
+  function mapCount(addr) {
+    return hLoadU32(addr + 4);
+  }
+
+  function mapCap(addr) {
+    return Number(hLoadI64(addr + 16));
+  }
+
+  function mapPairsAddr(addr) {
+    return addrOf(hLoadI64(addr + 24));
+  }
+
+  function mapOrderAddr(addr) {
+    return addrOf(hLoadI64(addr + 32));
+  }
+
+  function mapSlotAt(addr, orderIndex) {
+    var word = hLoadI64(mapOrderAddr(addr) + 16 + orderIndex * 8);
+    var slot = intValueOf(word);
+    return slot === null ? -1 : Number(slot);
+  }
+
+  function mapPairWord(addr, slot, which) {
+    return hLoadI64(mapPairsAddr(addr) + 16 + slot * 16 + which * 8);
+  }
+
+  function mapFind(addr, keyWord) {
+    for (var oi = 0; oi < mapCount(addr); oi++) {
+      var slot = mapSlotAt(addr, oi);
+      if (slot >= 0 && keyEquals(mapPairWord(addr, slot, 0), keyWord)) {
+        return slot;
+      }
+    }
+    return -1;
+  }
+
+  function growMap(addr) {
+    var oldCap = mapCap(addr);
+    var newCap = Math.max(4, oldCap * 2);
+    var count = mapCount(addr);
+    var oldPairs = mapPairsAddr(addr);
+    var pairs = allocObject(K_MAPBUF, newCap * 2, newCap * 16);
+    var order = allocObject(K_ARRBUF, newCap, newCap * 8);
+    for (var oi = 0; oi < count; oi++) {
+      var slot = mapSlotAt(addr, oi);
+      hStoreI64(pairs + 16 + oi * 16, hLoadI64(oldPairs + 16 + slot * 16));
+      hStoreI64(pairs + 16 + oi * 16 + 8, hLoadI64(oldPairs + 16 + slot * 16 + 8));
+      hStoreI64(order + 16 + oi * 8, wordOfInt(oi));
+    }
+    hStoreI64(addr + 16, BigInt(newCap));
+    hStoreI64(addr + 24, ptrWord(pairs));
+    hStoreI64(addr + 32, ptrWord(order));
+  }
+
+  function mapSetByAddr(addr, keyWord, valueWord) {
+    keyOf(keyWord);
+    var slot = mapFind(addr, keyWord);
+    if (slot >= 0) {
+      hStoreI64(mapPairsAddr(addr) + 16 + slot * 16 + 8, valueWord);
+      return valueWord;
+    }
+    if (mapCount(addr) >= mapCap(addr)) {
+      growMap(addr);
+    }
+    var at = mapCount(addr);
+    hStoreI64(mapPairsAddr(addr) + 16 + at * 16, keyWord);
+    hStoreI64(mapPairsAddr(addr) + 16 + at * 16 + 8, valueWord);
+    hStoreI64(mapOrderAddr(addr) + 16 + at * 8, wordOfInt(at));
+    hStoreU32(addr + 4, at + 1);
+    return valueWord;
   }
 
   /* -- equality and arithmetic ------------------------------------- */
@@ -263,7 +796,7 @@
     }
     if (kindOf(left) !== kindOf(right)) return false;
     if (kindOf(left) === "nil") return true;
-    if (kindOf(left) === "str") return inspect(left) === inspect(right);
+    if (kindOf(left) === "str") return heapText(left) === heapText(right);
     if (kindOf(left) === "bool") return tagOf(left) === tagOf(right);
     return sameWord(left, right);
   }
@@ -287,6 +820,19 @@
     if (lk !== rk) return false;
     if (lk === "nil") return true;
     if (lk === "bool") return tagOf(left) === tagOf(right);
+    return sameWord(left, right);
+  }
+
+  function keyEquals(left, right) {
+    var li = intValueOf(left);
+    var ri = intValueOf(right);
+    if (li !== null && ri !== null) return li === ri;
+    if (kindOf(left) === "str" && kindOf(right) === "str") {
+      return heapText(left) === heapText(right);
+    }
+    if (kindOf(left) === "bool" && kindOf(right) === "bool") {
+      return tagOf(left) === tagOf(right);
+    }
     return sameWord(left, right);
   }
 
@@ -334,7 +880,8 @@
 
   // engineTypeName mirrors object.Object.Type() in the two Go engines. The
   // language's `type` builtin exposes those names, not the host's internal
-  // spelling.
+  // spelling. A reactive signal or reactive array is a hash handle in both
+  // Go engines, so `type(...)` answers HASH there and must answer HASH here.
   function engineTypeName(word) {
     switch (kindOf(word)) {
       case "nil":
@@ -351,14 +898,9 @@
         return "ARRAY";
       case "map":
       case "store":
-      // A reactive signal or reactive array is a hash handle in both Go
-      // engines (the evaluator builds one *object.Hash per handle), so
-      // `type(...)` answers HASH there and must answer HASH here.
       case "rarr":
       case "signal":
         return "HASH";
-      case "future":
-        return "FUTURE";
       case "opt":
         return "OPTIONAL";
       case "res":
@@ -367,13 +909,13 @@
         return "FUNCTION";
       case "cell":
         return "CAPTURE_CELL";
+      case "future":
+        return "FUTURE";
       default:
         return "OBJECT";
     }
   }
 
-  /* arithmetic dispatch: integer with integer stays integer, anything with a
-   * float becomes a float. */
   function numericBinary(operation, left, right, fnInt, fnFloat) {
     if (!isNumber(left) || !isNumber(right)) {
       typeError(operation, left, right);
@@ -464,8 +1006,8 @@
     var lk = kindOf(left);
     var rk = kindOf(right);
     if (lk === "str" && rk === "str") {
-      var a = inspect(left);
-      var b = inspect(right);
+      var a = heapText(left);
+      var b = heapText(right);
       switch (operation) {
         case "lt":
           return a < b;
@@ -511,14 +1053,14 @@
   /* -- collections ------------------------------------------------- */
 
   // Hashable keys are integers, booleans and strings — the canonical Go
-  // Hashable set. Floats and null were accepted here (and hashed by bits in
-  // the C map) while the Go engines raised, so `{1.5: "x"}[1.5]` gave three
-  // different answers in three engines. Construction and indexing refuse by
-  // name through keyOf; the checked operations (get/hasKey) use tryKeyOf and
-  // answer absent, matching the canonical Hash.Get.
+  // Hashable set. Floats and null were once accepted here (and hashed by
+  // bits in the C map) while the Go engines raised, so `{1.5: "x"}[1.5]`
+  // gave three different answers in three engines. Construction and
+  // indexing refuse by name through keyOf; the checked operations
+  // (get/hasKey) use tryKeyOf and answer absent, matching Hash.Get.
   function keyOf(word) {
     var kind = kindOf(word);
-    if (kind === "str") return "s:" + inspect(word);
+    if (kind === "str") return "s:" + heapText(word);
     if (kind === "int") return "i:" + intValueOf(word).toString();
     if (kind === "bool") return "b:" + (tagOf(word) === TAG_TRUE ? "1" : "0");
     throw new Error("unusable as hash key: " + typeName(word));
@@ -526,43 +1068,43 @@
 
   function tryKeyOf(word) {
     try {
-      return keyOf(word);
+      keyOf(word);
+      return true;
     } catch (e) {
-      return null;
+      return false;
     }
   }
 
-  function mapObject(word) {
-    var object = objectOf(word);
-    if (object && (object.k === "map" || object.k === "store")) return object;
-    return null;
+  function isMapKind(word) {
+    var kind = kindOf(word);
+    return kind === "map" || kind === "store";
   }
 
-  function arrayObject(word) {
-    var object = objectOf(word);
-    if (object && (object.k === "arr" || object.k === "rarr")) return object;
-    return null;
+  function isArrayKind(word) {
+    var kind = kindOf(word);
+    return kind === "arr" || kind === "rarr";
   }
 
   function runesOf(word) {
-    return Array.from(inspect(word));
+    return Array.from(heapText(word));
   }
 
   function indexGet(container, key) {
-    var array = arrayObject(container);
-    if (array) {
+    if (isArrayKind(container)) {
       var index = intValueOf(key);
       if (index === null) {
         throw new Error("array index must be an integer");
       }
       var at = Number(index);
-      if (at < 0 || at >= array.v.length) return NIL;
-      return array.v[at];
+      var addr = addrOf(container);
+      if (at < 0 || at >= arrLen(addr)) return NIL;
+      return arrGetByAddr(addr, at);
     }
-    var map = mapObject(container);
-    if (map) {
-      var entry = map.v.get(keyOf(key));
-      return entry ? entry.value : NIL;
+    if (isMapKind(container)) {
+      keyOf(key);
+      var mapAddr = mapAddrOf(container);
+      var slot = mapFind(mapAddr, key);
+      return slot >= 0 ? mapPairWord(mapAddr, slot, 1) : NIL;
     }
     if (kindOf(container) === "str") {
       var position = intValueOf(key);
@@ -584,49 +1126,43 @@
   }
 
   function indexSet(container, key, value) {
-    var array = arrayObject(container);
-    if (array) {
+    if (isArrayKind(container)) {
       var index = intValueOf(key);
       if (index === null) {
         throw new Error("array index must be an integer");
       }
+      var addr = addrOf(container);
       var at = Number(index);
-      if (at < 0 || at >= array.v.length) {
+      if (at < 0 || at >= arrLen(addr)) {
         throw new Error("index out of bounds: " + index.toString());
       }
-      array.v[at] = value;
+      arrSetByAddr(addr, at, value);
       return value;
     }
-    var map = mapObject(container);
-    if (map) {
-      var k = keyOf(key);
-      var existing = map.v.get(k);
-      if (existing) {
-        existing.value = value;
-      } else {
-        map.v.set(k, { key: key, value: value });
-      }
-      return value;
+    if (isMapKind(container)) {
+      return mapSetByAddr(mapAddrOf(container), key, value);
     }
     throw new Error(
       "index assignment not supported on " + typeName(container),
     );
   }
 
-  function arrayItems(word) {
-    var array = arrayObject(word);
-    if (!array) throw new Error("expected an array, got " + typeName(word));
-    return array.v;
+  function arrayAddrOf(word) {
+    if (!isArrayKind(word)) {
+      throw new Error("expected an array, got " + typeName(word));
+    }
+    return addrOf(word);
   }
 
-  function mapEntries(word) {
-    var map = mapObject(word);
-    if (!map) throw new Error("expected a hash, got " + typeName(word));
-    return map.v;
+  function mapAddrChecked(word) {
+    if (!isMapKind(word)) {
+      throw new Error("expected a hash, got " + typeName(word));
+    }
+    return mapAddrOf(word);
   }
 
   function callArgs(word) {
-    return arrayItems(word).slice();
+    return arrayWords(word);
   }
 
   /* -- builtins ---------------------------------------------------- */
@@ -637,35 +1173,33 @@
         var value = args[0];
         var kind = kindOf(value);
         if (kind === "str") return wordOfInt(runesOf(value).length);
-        var array = arrayObject(value);
-        if (array) return wordOfInt(array.v.length);
-        var map = mapObject(value);
-        if (map) return wordOfInt(map.v.size);
+        if (isArrayKind(value)) return wordOfInt(arrLen(addrOf(value)));
+        if (isMapKind(value)) return wordOfInt(mapCount(mapAddrOf(value)));
         throw new Error("argument to `len` not supported, got " + typeName(value));
       }
       case "first": {
-        var items = arrayItems(args[0]);
+        var items = arrayWords(args[0]);
         return items.length ? items[0] : NIL;
       }
       case "last": {
-        var lastItems = arrayItems(args[0]);
+        var lastItems = arrayWords(args[0]);
         return lastItems.length ? lastItems[lastItems.length - 1] : NIL;
       }
       case "rest": {
-        var restItems = arrayItems(args[0]);
+        var restItems = arrayWords(args[0]);
         if (!restItems.length) return NIL;
         return wordOfArray(restItems.slice(1));
       }
       case "push":
       case "append": {
-        var pushItems = arrayItems(args[0]);
+        var pushItems = arrayWords(args[0]);
         return wordOfArray(pushItems.concat([args[1]]));
       }
       case "reverse": {
-        return wordOfArray(arrayItems(args[0]).slice().reverse());
+        return wordOfArray(arrayWords(args[0]).slice().reverse());
       }
       case "sort": {
-        var sorted = arrayItems(args[0]).slice();
+        var sorted = arrayWords(args[0]).slice();
         if (!sorted.length) return wordOfArray(sorted);
         var firstKind = kindOf(sorted[0]);
         if (firstKind !== "int" && firstKind !== "float" && firstKind !== "str") {
@@ -681,7 +1215,7 @@
         }
         sorted.sort(function (a, b) {
           if (firstKind === "str") {
-            return inspect(a) < inspect(b) ? -1 : inspect(a) > inspect(b) ? 1 : 0;
+            return heapText(a) < heapText(b) ? -1 : heapText(a) > heapText(b) ? 1 : 0;
           }
           var av = firstKind === "int" ? intValueOf(a) : floatValueOf(a);
           var bv = firstKind === "int" ? intValueOf(b) : floatValueOf(b);
@@ -690,26 +1224,27 @@
         return wordOfArray(sorted);
       }
       case "keys": {
+        var mapAddr = mapAddrChecked(args[0]);
         var keyed = [];
-        mapEntries(args[0]).forEach(function (entry) {
-          keyed.push(entry.key);
-        });
+        for (var ki = 0; ki < mapCount(mapAddr); ki++) {
+          keyed.push(mapPairWord(mapAddr, mapSlotAt(mapAddr, ki), 0));
+        }
         return wordOfArray(keyed);
       }
       case "values": {
+        var valueAddr = mapAddrChecked(args[0]);
         var valued = [];
-        mapEntries(args[0]).forEach(function (entry) {
-          valued.push(entry.value);
-        });
+        for (var vi = 0; vi < mapCount(valueAddr); vi++) {
+          valued.push(mapPairWord(valueAddr, mapSlotAt(valueAddr, vi), 1));
+        }
         return wordOfArray(valued);
       }
       case "hasKey": {
-        var table = mapEntries(args[0]);
-        var hasKeyName = tryKeyOf(args[1]);
-        return wordOfBool(hasKeyName !== null && table.has(hasKeyName));
+        var table = mapAddrChecked(args[0]);
+        return wordOfBool(tryKeyOf(args[1]) && mapFind(table, args[1]) >= 0);
       }
       case "indexOf": {
-        var haystack = arrayItems(args[0]);
+        var haystack = arrayWords(args[0]);
         for (var j = 0; j < haystack.length; j++) {
           if (scalarEqual(haystack[j], args[1])) return wordOfInt(j);
         }
@@ -722,16 +1257,24 @@
           return found === NIL ? wordOfOptional(false) : wordOfOptional(true, found);
         }
         if (containerKind === "arr" || containerKind === "rarr") {
-          var element = indexGet(args[0], args[1]);
-          return element === NIL
-            ? wordOfOptional(false)
-            : wordOfOptional(true, element);
+          var index = intValueOf(args[1]);
+          if (index === null) {
+            throw new Error("array index must be an integer");
+          }
+          var at = Number(index);
+          var arrAddr = addrOf(args[0]);
+          if (at < 0 || at >= arrLen(arrAddr)) {
+            return wordOfOptional(false);
+          }
+          return wordOfOptional(true, arrGetByAddr(arrAddr, at));
         }
         if (containerKind === "map" || containerKind === "store") {
-          var getName = tryKeyOf(args[1]);
-          var entry =
-            getName === null ? null : mapObject(args[0]).v.get(getName);
-          return entry ? wordOfOptional(true, entry.value) : wordOfOptional(false);
+          if (!tryKeyOf(args[1])) return wordOfOptional(false);
+          var getAddr = mapAddrOf(args[0]);
+          var slot = mapFind(getAddr, args[1]);
+          return slot >= 0
+            ? wordOfOptional(true, mapPairWord(getAddr, slot, 1))
+            : wordOfOptional(false);
         }
         throw new Error(
           "first argument to `get` must be an array or hash, got " +
@@ -771,7 +1314,7 @@
         return wordOfArray(inspect(args[0]).split(splitSep).map(wordOfString));
       }
       case "join": {
-        var joinItems = arrayItems(args[0]);
+        var joinItems = arrayWords(args[0]);
         return wordOfString(joinItems.map(inspect).join(inspect(args[1])));
       }
       case "contains":
@@ -790,22 +1333,22 @@
         }
         return TRUE;
       case "set": {
-        var sourceMap = mapObject(args[0]);
-        if (!sourceMap) {
+        var sourceAddr = mapAddrOf(args[0]);
+        if (sourceAddr < 0 || kindOf(args[0]) !== "map") {
           throw new Error("first argument to `set` must be HASH, got " + typeName(args[0]));
         }
-        var copied = new Map();
-        sourceMap.v.forEach(function (entry, key) {
-          copied.set(key, { key: entry.key, value: entry.value });
-        });
-        var setKey = keyOf(args[1]);
-        var previous = copied.get(setKey);
-        if (previous) {
-          previous.value = args[2];
-        } else {
-          copied.set(setKey, { key: args[1], value: args[2] });
+        keyOf(args[1]);
+        var copied = allocMapObject(mapCount(sourceAddr));
+        for (var si = 0; si < mapCount(sourceAddr); si++) {
+          var sslot = mapSlotAt(sourceAddr, si);
+          mapSetByAddr(
+            copied,
+            mapPairWord(sourceAddr, sslot, 0),
+            mapPairWord(sourceAddr, sslot, 1),
+          );
         }
-        return wordOfMap(copied);
+        mapSetByAddr(copied, args[1], args[2]);
+        return ptrWord(copied);
       }
       case "str":
         return wordOfString(inspect(args[0]));
@@ -815,9 +1358,9 @@
         if (isFloat(value)) return wordOfInt(BigInt(Math.trunc(floatValueOf(value))));
         if (kindOf(value) === "str") {
           try {
-            return wordOfInt(BigInt(inspect(value)));
+            return wordOfInt(BigInt(heapText(value)));
           } catch (e) {
-            throw new Error("could not parse " + JSON.stringify(inspect(value)) + " as integer");
+            throw new Error("could not parse " + JSON.stringify(heapText(value)) + " as integer");
           }
         }
         throw new Error("argument to `int` not supported, got " + typeName(value));
@@ -825,32 +1368,49 @@
       case "type":
         return wordOfString(engineTypeName(args[0]));
       case "isNull":
-        return wordOfBool(isNil(args[0]));
+        return wordOfBool(isPtr(args[0]) === false && args[0] === NIL);
       case "isSome": {
-        var optional = objectOf(args[0]);
-        return wordOfBool(!!(optional && optional.k === "opt" && optional.has));
+        return wordOfBool(
+          isPtr(args[0]) &&
+            kindNumOf(args[0]) === K_OPT &&
+            hLoadI64(addrOf(args[0]) + 24) !== 0n,
+        );
       }
       case "isNone": {
-        var absent = objectOf(args[0]);
-        return wordOfBool(!!(absent && absent.k === "opt" && !absent.has));
+        return wordOfBool(
+          isPtr(args[0]) &&
+            kindNumOf(args[0]) === K_OPT &&
+            hLoadI64(addrOf(args[0]) + 24) === 0n,
+        );
       }
       case "isOk": {
-        var result = objectOf(args[0]);
-        return wordOfBool(!!(result && result.k === "res" && result.ok));
+        return wordOfBool(
+          isPtr(args[0]) &&
+            kindNumOf(args[0]) === K_RES &&
+            hLoadI64(addrOf(args[0]) + 24) !== 0n,
+        );
       }
       case "isErr": {
-        var failure = objectOf(args[0]);
-        return wordOfBool(!!(failure && failure.k === "res" && !failure.ok));
+        return wordOfBool(
+          isPtr(args[0]) &&
+            kindNumOf(args[0]) === K_RES &&
+            hLoadI64(addrOf(args[0]) + 24) === 0n,
+        );
       }
       case "unwrap": {
-        var box = objectOf(args[0]);
-        if (box && box.k === "opt") {
-          if (box.has) return box.v;
+        if (isPtr(args[0]) && kindNumOf(args[0]) === K_OPT) {
+          if (hLoadI64(addrOf(args[0]) + 24) !== 0n) {
+            return hLoadI64(addrOf(args[0]) + 16);
+          }
           throw new Error("unwrap failed on None");
         }
-        if (box && box.k === "res") {
-          if (box.ok) return box.v;
-          throw new Error("unwrap failed on Err: " + inspect(box.v));
+        if (isPtr(args[0]) && kindNumOf(args[0]) === K_RES) {
+          if (hLoadI64(addrOf(args[0]) + 24) !== 0n) {
+            return hLoadI64(addrOf(args[0]) + 16);
+          }
+          throw new Error(
+            "unwrap failed on Err: " + inspect(hLoadI64(addrOf(args[0]) + 16)),
+          );
         }
         throw new Error(
           "argument to `unwrap` must be RESULT or OPTIONAL, got " +
@@ -858,12 +1418,15 @@
         );
       }
       case "unwrapOr": {
-        var fallbackBox = objectOf(args[0]);
-        if (fallbackBox && fallbackBox.k === "opt") {
-          return fallbackBox.has ? fallbackBox.v : args[1];
+        if (isPtr(args[0]) && kindNumOf(args[0]) === K_OPT) {
+          return hLoadI64(addrOf(args[0]) + 24) !== 0n
+            ? hLoadI64(addrOf(args[0]) + 16)
+            : args[1];
         }
-        if (fallbackBox && fallbackBox.k === "res") {
-          return fallbackBox.ok ? fallbackBox.v : args[1];
+        if (isPtr(args[0]) && kindNumOf(args[0]) === K_RES) {
+          return hLoadI64(addrOf(args[0]) + 24) !== 0n
+            ? hLoadI64(addrOf(args[0]) + 16)
+            : args[1];
         }
         throw new Error(
           "first argument to `unwrapOr` must be RESULT or OPTIONAL, got " +
@@ -871,14 +1434,16 @@
         );
       }
       case "errValue": {
-        var errBox = objectOf(args[0]);
-        if (!errBox || errBox.k !== "res") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_RES) {
           throw new Error("`errValue` expects a RESULT, got " + typeName(args[0]));
         }
-        if (errBox.ok) {
-          throw new Error("`errValue` on Ok returns nothing: the value is " + inspect(errBox.v));
+        if (hLoadI64(addrOf(args[0]) + 24) !== 0n) {
+          throw new Error(
+            "`errValue` on Ok returns nothing: the value is " +
+              inspect(hLoadI64(addrOf(args[0]) + 16)),
+          );
         }
-        return errBox.v;
+        return hLoadI64(addrOf(args[0]) + 16);
       }
       case "Some":
         return wordOfOptional(true, args[0]);
@@ -933,41 +1498,44 @@
         this._virtualNowMs = base + Number(millis);
         return NIL;
       }
-      case "signal":
-        return ptr({ k: "signal", v: args[0], version: 0n });
+      case "signal": {
+        var signalAddr = allocObject(K_SIGNAL, 0, 16);
+        hStoreI64(signalAddr + 16, args[0]);
+        hStoreI64(signalAddr + 24, 0n);
+        return ptrWord(signalAddr);
+      }
       case "sget": {
-        var signal = objectOf(args[0]);
-        if (!signal || signal.k !== "signal") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_SIGNAL) {
           throw new Error("`sget` expects a signal, got " + typeName(args[0]));
         }
-        return signal.v;
+        return hLoadI64(addrOf(args[0]) + 16);
       }
       case "sset": {
-        var target = objectOf(args[0]);
-        if (!target || target.k !== "signal") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_SIGNAL) {
           throw new Error("`sset` expects a signal, got " + typeName(args[0]));
         }
-        target.v = args[1];
-        target.version += 1n;
+        var targetAddr = addrOf(args[0]);
+        hStoreI64(targetAddr + 16, args[1]);
+        hStoreI64(targetAddr + 24, hLoadI64(targetAddr + 24) + 1n);
         return NIL;
       }
       case "sver": {
-        var versioned = objectOf(args[0]);
-        if (!versioned || versioned.k !== "signal") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_SIGNAL) {
           throw new Error("`sver` expects a signal, got " + typeName(args[0]));
         }
-        return wordOfInt(versioned.version);
+        return wordOfInt(hLoadI64(addrOf(args[0]) + 24));
       }
       case "store": {
-        var stored = mapObject(args[0]);
-        if (!stored) {
+        var inner = mapAddrOf(args[0]);
+        if (inner < 0 || kindOf(args[0]) !== "map") {
           throw new Error("`store` expects a hash, got " + typeName(args[0]));
         }
-        return ptr({ k: "store", v: stored.v });
+        var storeAddr = allocObject(K_STORE, 0, 8);
+        hStoreI64(storeAddr + 16, ptrWord(inner));
+        return ptrWord(storeAddr);
       }
       case "store_get": {
-        var store = objectOf(args[0]);
-        if (!store || store.k !== "store") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_STORE) {
           throw new Error("`store_get` expects a store, got " + typeName(args[0]));
         }
         if (kindOf(args[1]) !== "str") {
@@ -975,12 +1543,12 @@
             "key for `store_get` must be STRING, got " + typeName(args[1]),
           );
         }
-        var storeEntry = store.v.get(keyOf(args[1]));
-        return storeEntry ? storeEntry.value : NIL;
+        var storeInner = mapAddrOf(args[0]);
+        var storeSlot = mapFind(storeInner, args[1]);
+        return storeSlot >= 0 ? mapPairWord(storeInner, storeSlot, 1) : NIL;
       }
       case "store_set": {
-        var writable = objectOf(args[0]);
-        if (!writable || writable.k !== "store") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_STORE) {
           throw new Error("`store_set` expects a store, got " + typeName(args[0]));
         }
         if (kindOf(args[1]) !== "str") {
@@ -988,51 +1556,49 @@
             "key for `store_set` must be STRING, got " + typeName(args[1]),
           );
         }
-        var storeKey = keyOf(args[1]);
-        var previous = writable.v.get(storeKey);
-        if (previous) {
-          previous.value = args[2];
-        } else {
-          writable.v.set(storeKey, { key: args[1], value: args[2] });
-        }
+        mapSetByAddr(mapAddrOf(args[0]), args[1], args[2]);
         return args[2];
       }
-      case "reactiveArray":
-        return ptr({ k: "rarr", v: args.slice() });
+      case "reactiveArray": {
+        var rarrAddr = allocArrayObject(K_RARR, args.length);
+        hStoreU32(rarrAddr + 4, args.length);
+        for (var ri = 0; ri < args.length; ri++) {
+          arrSetByAddr(rarrAddr, ri, args[ri]);
+        }
+        return ptrWord(rarrAddr);
+      }
       case "ra_push": {
-        var reactive = arrayObject(args[0]);
-        if (!reactive || reactive.k !== "rarr") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_RARR) {
           throw new Error("`ra_push` expects a reactive array, got " + typeName(args[0]));
         }
-        reactive.v.push(args[1]);
+        pushInPlace(addrOf(args[0]), args[1]);
         return NIL;
       }
       case "ra_len": {
-        var reactiveLen = arrayObject(args[0]);
-        if (!reactiveLen || reactiveLen.k !== "rarr") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_RARR) {
           throw new Error("`ra_len` expects a reactive array, got " + typeName(args[0]));
         }
-        return wordOfInt(reactiveLen.v.length);
+        return wordOfInt(arrLen(addrOf(args[0])));
       }
       case "ra_get": {
-        var reactiveGet = arrayObject(args[0]);
-        if (!reactiveGet || reactiveGet.k !== "rarr") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_RARR) {
           throw new Error("`ra_get` expects a reactive array, got " + typeName(args[0]));
         }
+        var reactiveAddr = addrOf(args[0]);
         var reactiveIndex = Number(intValueOf(args[1]) || 0n);
-        if (reactiveIndex < 0 || reactiveIndex >= reactiveGet.v.length) return NIL;
-        return reactiveGet.v[reactiveIndex];
+        if (reactiveIndex < 0 || reactiveIndex >= arrLen(reactiveAddr)) return NIL;
+        return arrGetByAddr(reactiveAddr, reactiveIndex);
       }
       case "ra_set": {
-        var reactiveSet = arrayObject(args[0]);
-        if (!reactiveSet || reactiveSet.k !== "rarr") {
+        if (!isPtr(args[0]) || kindNumOf(args[0]) !== K_RARR) {
           throw new Error("`ra_set` expects a reactive array, got " + typeName(args[0]));
         }
+        var reactiveSetAddr = addrOf(args[0]);
         var reactiveAt = Number(intValueOf(args[1]) || 0n);
-        if (reactiveAt < 0 || reactiveAt >= reactiveSet.v.length) {
+        if (reactiveAt < 0 || reactiveAt >= arrLen(reactiveSetAddr)) {
           throw new Error("index out of bounds: " + reactiveAt);
         }
-        reactiveSet.v[reactiveAt] = args[2];
+        arrSetByAddr(reactiveSetAddr, reactiveAt, args[2]);
         return args[2];
       }
       case "batch_begin":
@@ -1057,16 +1623,18 @@
 
     /* -- module plumbing ------------------------------------------- */
 
-    // attach remembers the instantiated module and its linear memory. It also
-    // clears the host heap, because a second program must not read the first
-    // program's handles.
+    // attach remembers the instantiated module and resets the allocator
+    // header, because a second program must not read the first program's
+    // heap. It refuses a module whose ABI version it does not implement.
     attach: function (instance) {
       this._instance = instance || null;
-      var mem = instance && instance.exports && instance.exports.memory;
+      var mem =
+        instance && instance.exports && instance.exports.memory;
       this._memory = mem || null;
       this._strings = new Map();
       this._virtualNowMs = null;
-      _heap = [undefined];
+      _liveAfterCollect = 0;
+      _freeBytes = 0;
       if (instance && instance.exports && instance.exports.__nil_abi) {
         var abi = Number(instance.exports.__nil_abi());
         if (abi !== WASM_ABI) {
@@ -1078,6 +1646,15 @@
           );
         }
       }
+      if (instance && instance.exports && instance.exports.__nil_hdr) {
+        _hdrAddr = instance.exports.__nil_hdr.value;
+        _heapStart = hdrField(32);
+        _frameStart = hdrField(40);
+        setHdrField(0, _heapStart);
+        setHdrField(8, 0);
+        setHdrField(16, _frameStart);
+        setHdrField(24, 0);
+      }
       return this;
     },
 
@@ -1085,14 +1662,27 @@
     makeImportObject: function () {
       var self = this;
       function invokeClosure(closure, args) {
-        var object = objectOf(closure);
-        if (!object || object.k !== "fn") {
+        if (!isPtr(closure) || kindNumOf(closure) !== K_FN) {
           throw new Error("cannot call: " + typeName(closure));
         }
         if (!self._instance || !self._instance.exports.__nil_invoke) {
           throw new Error("nil_call: module has no __nil_invoke export");
         }
-        return self._instance.exports.__nil_invoke(object.id, closure, args);
+        var fnid = hLoadU32(addrOf(closure) + 16);
+        return self._instance.exports.__nil_invoke(fnid, closure, args);
+      }
+      function closureCapturesAddr(closure) {
+        var addr = addrOf(closure);
+        return addrOf(hLoadI64(addr + 24));
+      }
+      function closureCellAddr(closure, index) {
+        var captures = closureCapturesAddr(closure);
+        var cellWord = arrGetByAddr(captures, Number(index));
+        var cellAddr = addrOf(cellWord);
+        if (cellAddr < 0 || hLoadU32(cellAddr) !== K_CELL) {
+          throw new Error("closure capture is not a cell");
+        }
+        return cellAddr;
       }
       var env = {
         // The pre-ABI stdout import. Kept so an older module still runs.
@@ -1109,7 +1699,9 @@
           var key = String(offset) + ":" + String(length);
           var cached = self._strings.get(key);
           if (cached === undefined) {
-            cached = wordOfString(self.readString(offset, length));
+            cached = allocStringBytes(
+              by().slice(offset >>> 0, (offset >>> 0) + (length >>> 0)),
+            );
             self._strings.set(key, cached);
           }
           return cached;
@@ -1171,81 +1763,81 @@
           return indexSet(container, key, value);
         },
         nil_array_new: function (capacity) {
-          // The emitter builds a literal by creating an empty array and pushing
-          // each element; capacity is a hint, not a length.
-          return wordOfArray([]);
+          // Capacity is a hint: literal building pushes each element in
+          // place through the buffer indirection, so the array object's
+          // identity never changes when its buffer grows.
+          return ptrWord(allocArrayObject(K_ARR, Number(capacity)));
         },
         nil_array_push: function (array, value) {
-          var object = arrayObject(array);
-          if (!object) throw new Error("nil_array_push: not an array");
-          object.v.push(value);
+          pushInPlace(addrOf(array), value);
           return array;
         },
         nil_array_at: function (array, index) {
-          var object = arrayObject(array);
-          if (!object) return NIL;
+          if (!isPtr(array)) return NIL;
+          var addr = addrOf(array);
           var at = Number(index);
-          if (at < 0 || at >= object.v.length) return NIL;
-          return object.v[at];
+          if (at < 0 || at >= arrLen(addr)) return NIL;
+          return arrGetByAddr(addr, at);
         },
         nil_map_new: function (capacity) {
-          return wordOfMap(new Map());
+          return ptrWord(allocMapObject(Number(capacity)));
         },
         nil_map_set: function (map, key, value) {
-          var object = mapObject(map);
-          if (!object) throw new Error("nil_map_set: not a map");
-          var k = keyOf(key);
-          var existing = object.v.get(k);
-          if (existing) {
-            existing.value = value;
-          } else {
-            object.v.set(k, { key: key, value: value });
-          }
+          mapSetByAddr(mapAddrOf(map), key, value);
           return value;
         },
         nil_builtin: function (namePtr, nameLen, args) {
-          return builtin.call(self, self.readString(namePtr, nameLen), callArgs(args));
+          return builtin.call(
+            self,
+            self.readString(namePtr, nameLen),
+            callArgs(args),
+          );
         },
         nil_cell_new: function (value) {
-          return ptr({ k: "cell", v: value });
+          var addr = allocObject(K_CELL, 0, 8);
+          hStoreI64(addr + 16, value);
+          return ptrWord(addr);
         },
         // Lenient like the C runtime's nil_local_get/set: a slot that does
         // not hold a cell yet reads as itself, and setting it answers the
         // value. With a cell in the slot, get reads through it and set
         // answers the cell, preserving the sharing.
         nil_cell_get: function (cell) {
-          var object = objectOf(cell);
-          return object && object.k === "cell" ? object.v : cell;
-        },
-        nil_cell_set: function (cell, value) {
-          var object = objectOf(cell);
-          if (!object || object.k !== "cell") {
-            return value;
+          if (isPtr(cell) && kindNumOf(cell) === K_CELL) {
+            return hLoadI64(addrOf(cell) + 16);
           }
-          object.v = value;
           return cell;
         },
+        nil_cell_set: function (cell, value) {
+          if (isPtr(cell) && kindNumOf(cell) === K_CELL) {
+            hStoreI64(addrOf(cell) + 16, value);
+            return cell;
+          }
+          return value;
+        },
         nil_closure_new: function (id, captures) {
-          return ptr({ k: "fn", id: Number(id), caps: callArgs(captures) });
+          var addr = allocObject(K_FN, 0, 16);
+          hStoreU32(addr + 16, Number(id));
+          hStoreI64(addr + 24, captures);
+          return ptrWord(addr);
         },
         nil_function: function (id) {
-          return ptr({ k: "fn", id: Number(id), caps: [] });
+          var empty = ptrWord(allocArrayObject(K_ARR, 0));
+          var addr = allocObject(K_FN, 0, 16);
+          hStoreU32(addr + 16, Number(id));
+          hStoreI64(addr + 24, empty);
+          return ptrWord(addr);
         },
         nil_closure_get: function (closure, index) {
-          var cell = closureCell(closure, index);
-          return cell.v;
+          return hLoadI64(closureCellAddr(closure, index) + 16);
         },
         nil_closure_set: function (closure, index, value) {
-          var cell = closureCell(closure, index);
-          cell.v = value;
+          hStoreI64(closureCellAddr(closure, index) + 16, value);
           return value;
         },
         nil_closure_cell: function (closure, index) {
-          var object = objectOf(closure);
-          if (!object || object.k !== "fn") {
-            throw new Error("nil_closure_cell: not a closure");
-          }
-          return object.caps[Number(index)] || NIL;
+          var captures = closureCapturesAddr(closure);
+          return arrGetByAddr(captures, Number(index));
         },
         nil_call: function (closure, args) {
           return invokeClosure(closure, args);
@@ -1255,23 +1847,27 @@
           // hand the body to, so the task settles now and the future
           // carries its value. See CONCURRENCY.md for the scheduling note
           // this implies for compiled engines.
-          var result = invokeClosure(closure, wordOfArray([]));
-          return ptr({ k: "future", v: result });
+          var result = invokeClosure(closure, ptrWord(allocArrayObject(K_ARR, 0)));
+          var addr = allocObject(K_FUTURE, 0, 8);
+          hStoreI64(addr + 16, result);
+          return ptrWord(addr);
         },
         nil_await: function (future) {
-          var object = objectOf(future);
-          if (!object || object.k !== "future") {
+          if (!isPtr(future) || kindNumOf(future) !== K_FUTURE) {
             throw new Error(
               "cannot await non-future value: " + typeName(future),
             );
           }
-          return object.v;
+          return hLoadI64(addrOf(future) + 16);
         },
         nil_none: function () {
           return wordOfOptional(false);
         },
         nil_panic: function (messagePtr, messageLength) {
           throw new Error(self.readString(messagePtr, messageLength));
+        },
+        nil_gc_point: function () {
+          maybeCollect();
         },
       };
       return { env: env };
@@ -1283,13 +1879,13 @@
       if (!memory && this._instance && this._instance.exports) {
         memory = this._instance.exports.memory;
       }
-      if (!memory || !decoder) return "";
-      var bytes = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
-      try {
-        return decoder.decode(bytes);
-      } catch (e) {
-        return "";
-      }
+      if (!memory) return "";
+      var bytes = new Uint8Array(
+        memory.buffer,
+        ptr >>> 0,
+        len >>> 0,
+      );
+      return utf8Decode(bytes);
     },
 
     // inspect renders a tagged value exactly as the language's engines do.
@@ -1420,18 +2016,6 @@
       });
     },
   };
-
-  function closureCell(closure, index) {
-    var object = objectOf(closure);
-    if (!object || object.k !== "fn") {
-      throw new Error("not a closure");
-    }
-    var cell = objectOf(object.caps[Number(index)]);
-    if (!cell || cell.k !== "cell") {
-      throw new Error("closure capture is not a cell");
-    }
-    return cell;
-  }
 
   if (typeof module !== "undefined" && module.exports) {
     module.exports = NilRuntime;
