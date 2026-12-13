@@ -167,7 +167,7 @@ machine without a WASM host still builds the project.
 ## 9. Known limits
 
 - `task` bodies evaluate eagerly at creation and carry their settled value in a future (ABI v2); `cancel(f)` marks the future and a later `await` reports `task cancelled`. See `CONCURRENCY.md` for the scheduling and fault-timing differences from the Go engines.
-- Component declarations lower to the evaluator's hash shape (state snapshot, render/build and event closures sharing state cells); the bridge helpers `emit`/`dispatch` exist only in the Go engines' component environment, so compiled component bodies must not call them.
+- Component declarations lower to the evaluator's hash shape (state snapshot, render/build and event closures sharing state cells), including generated `emit`/`dispatch` helper closures capturing the component hash — `dispatch(name, payload)` in compiled engines (the evaluator also accepts the one-argument form). The direct AST compiler path does not build those helpers yet; the MIR pipeline does.
 - FFI crossings are not part of the WASM ABI; a WASM module cannot call C.
 - The heap is collected at block-boundary safe points (§1), so allocation
   inside one long-running block grows memory until the next safe point.

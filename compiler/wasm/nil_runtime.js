@@ -1839,7 +1839,15 @@
           return ptrWord(addr);
         },
         nil_closure_get: function (closure, index) {
-          return hLoadI64(closureCellAddr(closure, index) + 16);
+          // Lenient like C nil_cell_get: a capture slot holding a plain
+          // value (the component hash capture in generated helpers) reads
+          // as itself; a cell slot reads through.
+          var captures = closureCapturesAddr(closure);
+          var cellWord = arrGetByAddr(captures, Number(index));
+          if (isPtr(cellWord) && kindNumOf(cellWord) === K_CELL) {
+            return hLoadI64(addrOf(cellWord) + 16);
+          }
+          return cellWord;
         },
         nil_closure_set: function (closure, index, value) {
           hStoreI64(closureCellAddr(closure, index) + 16, value);

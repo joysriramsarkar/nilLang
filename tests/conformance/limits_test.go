@@ -161,6 +161,114 @@ func TestCancelAwaitAcrossCompiledEngines(t *testing.T) {
 	refusedByCompiledEngines(t, `let f = task { return 7; }; cancel(f); await f;`, "task cancelled")
 }
 
+// wasmValueText runs a program and returns its inspected main result, or
+// the NILERROR text when the host rejects it.
+func wasmValueText(t *testing.T, node, dir, source string) string {
+	t.Helper()
+	res := frontend.Check(source, frontend.Options{})
+	if !res.OK {
+		t.Fatalf("frontend rejected: %s", res.ErrSummary())
+	}
+	h := hir.NewOptimizer().Optimize(hir.NewLowerer().LowerProgram(res.Lowered))
+	mod, err := wasm.NewCompiler().Compile(mir.NewLowerer().LowerHIR(h))
+	if err != nil {
+		t.Fatalf("wasm compile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "case.wasm"), mod.Binary, 0o644); err != nil {
+		t.Fatalf("writing module: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	cmd := exec.CommandContext(ctx, node, filepath.Join(dir, "runner.cjs"), filepath.Join(dir, "case.wasm"))
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	cancel()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		return text
+	}
+	return strings.TrimPrefix(text, "NILRESULT:")
+}
+
+// TestComponentEmitDispatchAcrossCompiledEngines pins the generated
+// emit/dispatch helpers on the MIR, AOT and WASM paths. The direct AST
+// compiler path does not build them (its component hash has no dispatch
+// key); MIR-first is the canonical pipeline, and the evaluator uses its
+// own component environment — both already behave this way.
+func TestComponentEmitDispatchAcrossCompiledEngines(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiled-engine component helpers build binaries per case")
+	}
+	component := `
+let c = component Counter {
+    state count: i32 = 0;
+    render {
+        return count;
+    }
+    on inc {
+        count = count + 1;
+        emit("changed", count);
+    }
+};
+`
+	// Dispatch takes (name, payload) in compiled engines: the generated
+	// helper has two parameters, and the bytecode VM rejects under-arity
+	// calls rather than padding. The evaluator accepts the one-argument
+	// form; compiled code passes null for a payload it does not supply.
+	cases := map[string]string{
+		"emit records lastEvent":       component + "c.dispatch(\"inc\", null);\nc.lastEvent.payload;\n",
+		"dispatch syncs the state map": component + "c.dispatch(\"inc\", null);\nc.state.count;\n",
+	}
+	for name, source := range cases {
+		t.Run(name, func(t *testing.T) {
+			program, ok := run.Lower(source)
+			if !ok {
+				t.Fatal("frontend rejected the component program")
+			}
+			mirOutcome := run.MIR(program)
+			if mirOutcome.Failed || mirOutcome.Skipped != "" {
+				t.Fatalf("mir: failed=%v skipped=%q message=%q", mirOutcome.Failed, mirOutcome.Skipped, mirOutcome.Message)
+			}
+			if mirOutcome.Text != "1" {
+				t.Errorf("mir: got %q, want 1", mirOutcome.Text)
+			}
+
+			if aotAvailable(t) {
+				aotOutcome := run.AOT(t, source, "component")
+				if aotOutcome.Failed || aotOutcome.Skipped != "" {
+					t.Fatalf("aot: failed=%v skipped=%q message=%q", aotOutcome.Failed, aotOutcome.Skipped, aotOutcome.Message)
+				}
+				if aotOutcome.Text != "1" {
+					t.Errorf("aot: got %q, want 1", aotOutcome.Text)
+				}
+			} else {
+				t.Log("aot skipped: no assembler/linker")
+			}
+
+			node, err := exec.LookPath("node")
+			if err != nil {
+				t.Log("wasm skipped: node not installed")
+				return
+			}
+			if got := wasmValueText(t, node, wasmHarnessDir(t), source); got != "1" {
+				t.Errorf("wasm: got %q, want 1", got)
+			}
+		})
+	}
+
+	t.Run("unknown event is refused by name", func(t *testing.T) {
+		source := component + "c.dispatch(\"nope\", null);\n"
+		program, ok := run.Lower(source)
+		if !ok {
+			t.Fatal("frontend rejected the component program")
+		}
+		mirOutcome := run.MIR(program)
+		if !mirOutcome.Failed || !strings.Contains(mirOutcome.Message, "unknown component event") {
+			t.Errorf("mir: want unknown-event refusal, got %+v", mirOutcome)
+		}
+		refusedByCompiledEngines(t, source, "unknown component event")
+	})
+}
+
 func TestCallDepthLimitAcrossCompiledEngines(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compiled-engine limits build binaries per case")

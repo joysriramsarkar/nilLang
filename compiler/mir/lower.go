@@ -669,18 +669,7 @@ func (l *Lowerer) lowerComponentValue(s *hir.ComponentDeclStmt) Operand {
 	// handlers share one cell per state variable) plus every enclosing
 	// name its body references, exactly as a closure would. Globals are
 	// read and written directly and never captured.
-	capturesFor := func(params []string, body *hir.BlockStmt) ([]Operand, map[string]int, []string) {
-		names := append([]string(nil), definition.States...)
-		seen := make(map[string]bool, len(names))
-		for _, n := range names {
-			seen[n] = true
-		}
-		for _, n := range hir.CapturedVariables(params, body) {
-			if !seen[n] {
-				seen[n] = true
-				names = append(names, n)
-			}
-		}
+	captureNames := func(names []string) ([]Operand, map[string]int, []string) {
 		var ops []Operand
 		freeIdx := make(map[string]int)
 		var freeNames []string
@@ -701,24 +690,50 @@ func (l *Lowerer) lowerComponentValue(s *hir.ComponentDeclStmt) Operand {
 		}
 		return ops, freeIdx, freeNames
 	}
-	componentFn := func(name string, params []string, body *hir.BlockStmt) (string, []Operand) {
-		ops, freeIdx, freeNames := capturesFor(params, body)
+	// Every component function also captures `emit`: the generated helper
+	// closure created below, once the component hash exists. Its slot is
+	// reserved here and patched with the real temp after the hash is built.
+	capturesFor := func(params []string, body *hir.BlockStmt) ([]Operand, map[string]int, []string, int) {
+		names := append([]string(nil), definition.States...)
+		seen := make(map[string]bool, len(names))
+		for _, n := range names {
+			seen[n] = true
+		}
+		for _, n := range hir.CapturedVariables(params, body) {
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+		ops, freeIdx, freeNames := captureNames(names)
+		emitIdx := len(ops)
+		ops = append(ops, nil)
+		freeIdx["emit"] = emitIdx
+		freeNames = append(freeNames, "emit")
+		return ops, freeIdx, freeNames, emitIdx
+	}
+	componentFn := func(name string, params []string, body *hir.BlockStmt) (string, []Operand, int) {
+		ops, freeIdx, freeNames, emitIdx := capturesFor(params, body)
 		fnName := l.lowerComponentFunction(name, params, body, freeIdx, freeNames)
-		return fnName, ops
+		return fnName, ops, emitIdx
 	}
 	var renderOps, buildOps []Operand
+	var renderEmitIdx, buildEmitIdx int
 	handlerOps := make(map[string][]Operand)
+	handlerEmitIdx := make(map[string]int)
 	if s.Render != nil {
-		definition.RenderFunc, renderOps = componentFn(s.Name+".render", nil, s.Render)
+		definition.RenderFunc, renderOps, renderEmitIdx = componentFn(s.Name+".render", nil, s.Render)
 	}
 	if s.Build != nil {
-		definition.BuildFunc, buildOps = componentFn(s.Name+".build", nil, s.Build)
+		definition.BuildFunc, buildOps, buildEmitIdx = componentFn(s.Name+".build", nil, s.Build)
 	}
 	for _, event := range s.Handlers {
 		functionName := s.Name + ".on." + event.Name
 		var ops []Operand
-		definition.Events[event.Name], ops = componentFn(functionName, event.Params, event.Body)
+		var emitIdx int
+		definition.Events[event.Name], ops, emitIdx = componentFn(functionName, event.Params, event.Body)
 		handlerOps[event.Name] = ops
+		handlerEmitIdx[event.Name] = emitIdx
 	}
 	if l.currentProg != nil {
 		l.currentProg.Components[s.Name] = definition
@@ -742,21 +757,126 @@ func (l *Lowerer) lowerComponentValue(s *hir.ComponentDeclStmt) Operand {
 	stateHash := l.newTemp()
 	l.emit(AggregateInst{Dest: stateHash, Hash: true, Elems: stateElems})
 
-	pairs := []Operand{
-		ConstOperand{Value: "__type"}, ConstOperand{Value: "Component"},
-		ConstOperand{Value: "name"}, ConstOperand{Value: displayName},
-		ConstOperand{Value: "state"}, stateHash,
-	}
 	closureFor := func(fnName string, captures []Operand) Operand {
 		t := l.newTemp()
 		l.emit(ClosureInst{Dest: t, Fn: fnName, Free: captures})
 		return t
 	}
+
+	// The component hash starts empty and is filled in the evaluator's key
+	// order. Starting empty is what lets emit/dispatch capture the hash
+	// itself: both helpers close over the very object the program holds,
+	// exactly as the evaluator's closures close over its definition hash.
+	result := l.newTemp()
+	l.emit(AggregateInst{Dest: result, Hash: true, Elems: nil})
+
+	// Generated helpers, built by hand at the MIR level: emit records
+	// lastEvent on the hash and answers its payload; dispatch looks the
+	// handler up in events, calls it (with the payload when it declares
+	// one parameter), syncs the state snapshot from the live state cells,
+	// and answers the handler's result. An unknown event goes through the
+	// unreachable builtin with the evaluator's message shape.
+	makeGenerated := func(name string, params []string, freeNames []string, fill func()) string {
+		fn := &Function{Name: name, Params: params, Free: freeNames, Blocks: []*BasicBlock{}}
+		prevFn, prevBlock := l.currentFn, l.currentBlock
+		l.currentFn = fn
+		l.currentBlock = l.newBlock("bb_" + name)
+		fill()
+		if l.currentProg != nil {
+			l.currentProg.Functions[name] = fn
+		}
+		l.currentFn, l.currentBlock = prevFn, prevBlock
+		return name
+	}
+	loadParam := func(param string) Operand {
+		t := l.newTemp()
+		l.emit(LoadVarInst{Dest: t, Name: param, Local: true})
+		return t
+	}
+	emitFnName := makeGenerated(s.Name+".emit", []string{"name", "payload"}, []string{"__nil_comp"}, func() {
+		lastEvent := l.newTemp()
+		l.emit(AggregateInst{Dest: lastEvent, Hash: true, Elems: []Operand{
+			ConstOperand{Value: "name"}, loadParam("name"),
+			ConstOperand{Value: "payload"}, loadParam("payload"),
+		}})
+		comp := l.newTemp()
+		l.emit(LoadFreeInst{Dest: comp, Index: 0})
+		tmp := l.newTemp()
+		l.emit(SetIndexInst{Dest: tmp, Container: comp, Key: ConstOperand{Value: "lastEvent"}, Value: lastEvent})
+		l.terminate(ReturnTerminator{Value: loadParam("payload")})
+	})
+	emitClosure := closureFor(emitFnName, []Operand{result})
+	if renderOps != nil {
+		renderOps[renderEmitIdx] = emitClosure
+	}
+	if buildOps != nil {
+		buildOps[buildEmitIdx] = emitClosure
+	}
+	for eventName, ops := range handlerOps {
+		ops[handlerEmitIdx[eventName]] = emitClosure
+	}
+
+	dispatchFreeNames := append([]string{"__nil_comp"}, definition.States...)
+	dispatchFnName := makeGenerated(s.Name+".dispatch", []string{"name", "payload"}, dispatchFreeNames, func() {
+		comp := l.newTemp()
+		l.emit(LoadFreeInst{Dest: comp, Index: 0})
+		events := l.newTemp()
+		l.emit(BinaryOpInst{Dest: events, Op: "[]", Left: comp, Right: ConstOperand{Value: "events"}})
+		// Each arm returns directly: a shared result temp written in
+		// several arms would need a phi join the emitters cannot place
+		// (the arms do not share a direct successor), while per-arm
+		// returns keep every temp single-definition.
+		cur := l.currentBlock
+		for _, event := range s.Handlers {
+			callBlock := l.newBlock("bb_dispatch_call")
+			nextBlock := l.newBlock("bb_dispatch_next")
+			eq := l.newTemp()
+			l.emit(BinaryOpInst{Dest: eq, Op: "==", Left: loadParam("name"), Right: ConstOperand{Value: event.Name}})
+			l.currentBlock = cur
+			l.terminate(BranchTerminator{Cond: eq, TrueTarget: callBlock.ID, FalseTarget: nextBlock.ID})
+			l.currentBlock = callBlock
+			handler := l.newTemp()
+			l.emit(BinaryOpInst{Dest: handler, Op: "[]", Left: events, Right: ConstOperand{Value: event.Name}})
+			var args []Operand
+			if len(event.Params) == 1 {
+				args = append(args, loadParam("payload"))
+			}
+			called := l.newTemp()
+			l.emit(CallValueInst{Dest: called, Callee: handler, Args: args})
+			stateHash := l.newTemp()
+			l.emit(BinaryOpInst{Dest: stateHash, Op: "[]", Left: comp, Right: ConstOperand{Value: "state"}})
+			for si, stateName := range definition.States {
+				v := l.newTemp()
+				l.emit(LoadFreeInst{Dest: v, Index: 1 + si})
+				tmp := l.newTemp()
+				l.emit(SetIndexInst{Dest: tmp, Container: stateHash, Key: ConstOperand{Value: stateName}, Value: v})
+			}
+			l.terminate(ReturnTerminator{Value: called})
+			cur = nextBlock
+		}
+		l.currentBlock = cur
+		msg := l.newTemp()
+		l.emit(BinaryOpInst{Dest: msg, Op: "+", Left: ConstOperand{Value: "unknown component event "}, Right: loadParam("name")})
+		unreachableDest := l.newTemp()
+		l.emit(CallInst{Dest: unreachableDest, Callee: "unreachable", Args: []Operand{msg}})
+		l.terminate(ReturnTerminator{Value: ConstOperand{Value: nil}})
+	})
+	dispatchStateOps, _, _ := captureNames(definition.States)
+	dispatchCaptures := append([]Operand{result}, dispatchStateOps...)
+	dispatchClosure := closureFor(dispatchFnName, dispatchCaptures)
+
+	setField := func(key string, value Operand) {
+		tmp := l.newTemp()
+		l.emit(SetIndexInst{Dest: tmp, Container: result, Key: ConstOperand{Value: key}, Value: value})
+	}
+	setField("__type", ConstOperand{Value: "Component"})
+	setField("name", ConstOperand{Value: displayName})
+	setField("state", stateHash)
 	if s.Render != nil {
-		pairs = append(pairs, ConstOperand{Value: "render"}, closureFor(definition.RenderFunc, renderOps))
+		setField("render", closureFor(definition.RenderFunc, renderOps))
 	}
 	if s.Build != nil {
-		pairs = append(pairs, ConstOperand{Value: "build"}, closureFor(definition.BuildFunc, buildOps))
+		setField("build", closureFor(definition.BuildFunc, buildOps))
 	}
 	var eventElems []Operand
 	for _, event := range s.Handlers {
@@ -764,10 +884,8 @@ func (l *Lowerer) lowerComponentValue(s *hir.ComponentDeclStmt) Operand {
 	}
 	eventsHash := l.newTemp()
 	l.emit(AggregateInst{Dest: eventsHash, Hash: true, Elems: eventElems})
-	pairs = append(pairs, ConstOperand{Value: "events"}, eventsHash)
-
-	result := l.newTemp()
-	l.emit(AggregateInst{Dest: result, Hash: true, Elems: pairs})
+	setField("events", eventsHash)
+	setField("dispatch", dispatchClosure)
 	return result
 }
 
