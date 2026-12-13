@@ -177,12 +177,14 @@ type moduleLayout struct {
 	// fields themselves; both sides compute the same addresses here.
 	hdrAddr      uint32
 	frameStart   uint32
+	frameBytes   uint32
 	heapStart    uint32
 	initialPages uint32
 	hdrGlobal    int
+	frameMsgOff  uint32
 }
 
-// Header field offsets within the 48-byte header block.
+// Header field offsets within the 56-byte header block.
 const (
 	hdrHeapBump   = 0
 	hdrFreeHead   = 8
@@ -190,13 +192,18 @@ const (
 	hdrStackTop   = 24
 	hdrHeapStartF = 32
 	hdrFrameStart = 40
-	hdrBlockBytes = 48
+	hdrFrameLimit = 48
+	hdrBlockBytes = 56
 )
 
-// wasmFrameBytes reserves the call-frame region. The depth cap is 1024
-// frames, so even a frame with hundreds of slots fits several times over;
-// the region is sized for the cap, not for unbounded recursion.
-const wasmFrameBytes = 4 * 1024 * 1024
+// wasmMinFrameBytes is the floor for the call-frame region. The region is
+// sized from the largest frame the program contains, times the 1024-frame
+// depth cap, clamped between this floor and wasmMaxFrameBytes — and every
+// frame allocation is bounds-checked against it before it is taken, so a
+// program whose frames cannot fit refuses cleanly instead of overwriting
+// the heap.
+const wasmMinFrameBytes = 4 * 1024 * 1024
+const wasmMaxFrameBytes = 64 * 1024 * 1024
 
 // wasmHeapInitBytes is the heap initially committed beyond the frame region;
 // the host grows linear memory as the bump pointer needs it.
@@ -210,13 +217,14 @@ func alignUp(v, align uint32) uint32 {
 // at their region bases and the frame stack is empty. The host resets the
 // same fields on attach, so a second instantiation starts clean either way.
 func (l *moduleLayout) headerInitBytes() []byte {
-	fields := [6]uint64{
-		uint64(l.heapStart),  // heapBump
-		0,                    // freeHead
-		uint64(l.frameStart), // frameBump
-		0,                    // stackTop
-		uint64(l.heapStart),  // heapStart
-		uint64(l.frameStart), // frameStart
+	fields := [7]uint64{
+		uint64(l.heapStart),                 // heapBump
+		0,                                   // freeHead
+		uint64(l.frameStart),                // frameBump
+		0,                                   // stackTop
+		uint64(l.heapStart),                 // heapStart
+		uint64(l.frameStart),                // frameStart
+		uint64(l.frameStart + l.frameBytes), // frameLimit
 	}
 	out := make([]byte, hdrBlockBytes)
 	for i, f := range fields {
@@ -292,9 +300,37 @@ func newLayout(prog *mir.Program) *moduleLayout {
 	l.depthGlobal = len(l.globals)
 	l.hdrGlobal = l.depthGlobal + 1
 	l.depthMsgOff = l.strings.intern(depthExceededText)
+	l.frameMsgOff = l.strings.intern("frame stack overflow")
 	l.hdrAddr = alignUp(uint32(len(l.strings.bytes)), 8)
 	l.frameStart = alignUp(l.hdrAddr+hdrBlockBytes+uint32(len(l.globals))*8, 4096)
-	l.heapStart = l.frameStart + wasmFrameBytes
+	// Size the frame region for the largest frame this program contains,
+	// times the depth cap, clamped to [wasmMinFrameBytes, wasmMaxFrameBytes].
+	// Locals are allocated exactly as the emitters will, so the estimate is
+	// the real slot count, scratch included.
+	maxSlots := 0
+	measure := func(fn *mir.Function) {
+		if fn == nil {
+			return
+		}
+		loc := newLocals(l.isClosure[fn.Name])
+		loc.allocate(fn)
+		if len(loc.index) > maxSlots {
+			maxSlots = len(loc.index)
+		}
+	}
+	for _, name := range l.userNames {
+		measure(prog.Functions[name])
+	}
+	measure(prog.Main)
+	want := uint32(wasmMaxCallDepth) * uint32(maxSlots*8+16)
+	if want < wasmMinFrameBytes {
+		want = wasmMinFrameBytes
+	}
+	if want > wasmMaxFrameBytes {
+		want = wasmMaxFrameBytes
+	}
+	l.frameBytes = alignUp(want, 4096)
+	l.heapStart = l.frameStart + l.frameBytes
 	l.initialPages = (l.heapStart + wasmHeapInitBytes + 65535) / 65536
 	if l.initialPages == 0 {
 		l.initialPages = 1

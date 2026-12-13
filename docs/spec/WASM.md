@@ -170,9 +170,10 @@ machine without a WASM host still builds the project.
 - Components and the declarative UI pipeline are outside the corpus.
 - FFI crossings are not part of the WASM ABI; a WASM module cannot call C.
 - The heap is collected at block-boundary safe points (§1), so allocation
-  inside one long-running block grows memory until the next safe point;
-  the frame region is fixed at 4 MiB, far beyond what the 1024-frame
-  call-depth cap can use.
+  inside one long-running block grows memory until the next safe point.
+  The frame region is sized from the program's largest frame times the
+  depth cap (4 MiB floor, 64 MiB ceiling), and every frame allocation is
+  bounds-checked against it (`frame stack overflow`).
 - `sleep` is virtual (see §4): it advances the host clock rather than
   blocking the thread, and `time()` follows it once called.
 - Call depth is capped at 1024 frames, as in every other engine: each
