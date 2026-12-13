@@ -59,6 +59,14 @@ type BytecodeEmitter struct {
 
 	// temps maps a MIR temporary name to the slot holding it.
 	temps map[string]int
+
+	// cellTemps records which temps hold a capture cell directly (written by
+	// BoxLocal or LoadFreeCell), and where that cell lives. A closure
+	// capture must push the cell itself; loading the temp through
+	// OpGetLocal/OpGetGlobal would unwrap it and give the closure a copy,
+	// so ClosureInst re-emits the boxing instruction for these instead —
+	// the same choice the AST compiler's loadSymbolForCapture makes.
+	cellTemps map[string]cellSource
 	// functionIndex maps a MIR function name to its constant slot, for closures.
 	functionIndex map[string]int
 
@@ -109,6 +117,42 @@ func NewBytecodeEmitter(symbolTable *compiler.SymbolTable) *BytecodeEmitter {
 		instructions: code.Instructions{},
 		temps:        map[string]int{},
 	}
+}
+
+// cellSource says where a temp's capture cell lives: in the named slot
+// (boxed by BoxLocal) or in the enclosing closure's free list at an index
+// (loaded by LoadFreeCell).
+type cellSource struct {
+	name      string
+	freeIndex int
+	isFree    bool
+}
+
+// recordCellTemp notes that dest now holds a capture cell from src.
+func (e *BytecodeEmitter) recordCellTemp(dest Operand, src cellSource) {
+	temp, ok := dest.(TempOperand)
+	if !ok {
+		return
+	}
+	if e.cellTemps == nil {
+		e.cellTemps = map[string]cellSource{}
+	}
+	e.cellTemps[temp.String()] = src
+}
+
+// emitCellPush pushes the cell a tracked temp holds, by re-emitting the
+// idempotent boxing instruction on its source slot.
+func (e *BytecodeEmitter) emitCellPush(src cellSource) {
+	if src.isFree {
+		e.emitOp(code.OpGetFreeCell, src.freeIndex)
+		return
+	}
+	if sym, found := e.symbolTable.Resolve(src.name); found && sym.Scope == compiler.GlobalScope {
+		e.emitOp(code.OpBoxGlobal, sym.Index)
+		return
+	}
+	sym := e.symbolTable.Define(src.name)
+	e.emitOp(code.OpBoxLocal, sym.Index)
 }
 
 // tempSlotFor returns the local a MIR temporary lives in, allocating one on first
@@ -643,14 +687,30 @@ func (e *BytecodeEmitter) emitOne(inst Instruction) error {
 		e.emitOp(code.OpSetFree, i.Index)
 
 	case BoxLocalInst:
+		// A boxed top-level binding lives in the globals array, not a
+		// frame slot: OpBoxGlobal wraps that slot in place (and the VM's
+		// OpGetGlobal/OpSetGlobal already unwrap cells), where OpBoxLocal
+		// would read whatever frame slot shared the global's index.
+		e.recordCellTemp(i.Dest, cellSource{name: i.Name})
+		if sym, found := e.symbolTable.Resolve(i.Name); found && sym.Scope == compiler.GlobalScope {
+			e.emitOp(code.OpBoxGlobal, sym.Index)
+			break
+		}
 		sym := e.symbolTable.Define(i.Name)
 		e.emitOp(code.OpBoxLocal, sym.Index)
 
 	case LoadFreeCellInst:
+		e.recordCellTemp(i.Dest, cellSource{freeIndex: i.Index, isFree: true})
 		e.emitOp(code.OpGetFreeCell, i.Index)
 
 	case ClosureInst:
 		for _, free := range i.Free {
+			if temp, ok := free.(TempOperand); ok {
+				if src, tracked := e.cellTemps[temp.String()]; tracked {
+					e.emitCellPush(src)
+					continue
+				}
+			}
 			if err := e.emitOperand(free); err != nil {
 				return err
 			}
