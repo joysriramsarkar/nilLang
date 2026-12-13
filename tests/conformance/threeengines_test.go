@@ -44,9 +44,7 @@ func hostAssembler(t *testing.T) (toolchain.Tool, bool) {
 // Not by feature name. What a caller wants to know is "what would I have to build
 // next", and the answer is a list of MIR instructions the emitter has no lowering
 // for — which is also exactly what the emitter reports when it refuses.
-var knownUnsupported = map[string]string{
-	"component": "components are not yet carried through the MIR pipeline",
-}
+var knownUnsupported = map[string]string{}
 
 // unsupportedReason reports why a source cannot be compiled ahead of time, or "".
 //

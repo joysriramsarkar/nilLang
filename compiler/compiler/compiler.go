@@ -607,6 +607,18 @@ func (c *Compiler) compile(node ast.Node) error {
 		} else {
 			c.emit(code.OpSetLocal, componentSymbol.Index)
 		}
+		// Leave the hash on the stack as this expression's value: the
+		// store above binds the component's name, and a let consuming the
+		// declaration as its value (`let c = component ...`) stores again
+		// into its own slot. Without the reload that outer store pops an
+		// empty stack.
+		c.loadSymbol(componentSymbol)
+		// Leave the hash on the stack as this expression's value: the
+		// store above binds the component's name, and a let consuming the
+		// declaration as its value (`let c = component ...`) stores again
+		// into its own slot. Without the reload that outer store pops an
+		// empty stack.
+		c.loadSymbol(componentSymbol)
 
 	case *ast.AssignStatement:
 		symbol, ok := c.symbolTable.Resolve(node.Name.Value)

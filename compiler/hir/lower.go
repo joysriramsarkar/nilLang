@@ -297,34 +297,7 @@ func (l *Lowerer) lowerStatementInner(stmt ast.Statement) Statement {
 		return &LetStmt{Name: name, VarType: valueType, Value: value}
 
 	case *ast.ComponentLiteral:
-		component := &ComponentDeclStmt{}
-		if s.Name != nil {
-			component.Name = s.Name.Value
-			l.symbols[component.Name] = types.Any
-		}
-		for _, state := range s.States {
-			if lowered, ok := l.lowerStatement(state).(*LetStmt); ok {
-				component.States = append(component.States, lowered)
-			}
-		}
-		if s.Render != nil {
-			component.Render = l.lowerBlock(s.Render.Body)
-		}
-		if s.Build != nil {
-			component.Build = l.lowerBlock(s.Build.Body)
-		}
-		for _, handler := range s.Handlers {
-			name := ""
-			if handler.Event != nil {
-				name = handler.Event.Value
-			}
-			parameters := make([]string, 0, len(handler.Parameters))
-			for _, parameter := range handler.Parameters {
-				parameters = append(parameters, parameter.Value)
-			}
-			component.Handlers = append(component.Handlers, ComponentEventDecl{Name: name, Params: parameters, Body: l.lowerBlock(handler.Body)})
-		}
-		return component
+		return l.componentDecl(s)
 
 	case *ast.AssignStatement:
 		value := s.Value
@@ -594,10 +567,49 @@ func (l *Lowerer) lowerExpression(expr ast.Expression) Expression {
 	return lowered
 }
 
+// componentDecl lowers a component literal, in statement or expression
+// position. Both are the same declaration: in statement position it binds
+// its name in the enclosing scope, as a value it is the component hash the
+// evaluator builds — `let c = component Counter { ... }` is the form a
+// program uses to keep the value.
+func (l *Lowerer) componentDecl(s *ast.ComponentLiteral) *ComponentDeclStmt {
+	component := &ComponentDeclStmt{}
+	if s.Name != nil {
+		component.Name = s.Name.Value
+		l.symbols[component.Name] = types.Any
+	}
+	for _, state := range s.States {
+		if lowered, ok := l.lowerStatement(state).(*LetStmt); ok {
+			component.States = append(component.States, lowered)
+		}
+	}
+	if s.Render != nil {
+		component.Render = l.lowerBlock(s.Render.Body)
+	}
+	if s.Build != nil {
+		component.Build = l.lowerBlock(s.Build.Body)
+	}
+	for _, handler := range s.Handlers {
+		name := ""
+		if handler.Event != nil {
+			name = handler.Event.Value
+		}
+		parameters := make([]string, 0, len(handler.Parameters))
+		for _, parameter := range handler.Parameters {
+			parameters = append(parameters, parameter.Value)
+		}
+		component.Handlers = append(component.Handlers, ComponentEventDecl{Name: name, Params: parameters, Body: l.lowerBlock(handler.Body)})
+	}
+	return component
+}
+
 // lowerExpressionInner is the type switch; the wrapper attaches the parser's
 // span to whatever node the switch produced.
 func (l *Lowerer) lowerExpressionInner(expr ast.Expression) Expression {
 	switch e := expr.(type) {
+	case *ast.ComponentLiteral:
+		return l.componentDecl(e)
+
 	case *ast.IntegerLiteral:
 		return &IntLit{Val: e.Value}
 

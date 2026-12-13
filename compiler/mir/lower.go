@@ -373,22 +373,12 @@ func (l *Lowerer) lowerStatement(stmt hir.Statement) {
 		l.currentProg.Types[s.Name] = typeDefOf(s)
 
 	case *hir.ComponentDeclStmt:
-		definition := &ComponentDef{Name: s.Name, Events: make(map[string]string)}
-		for _, state := range s.States {
-			definition.States = append(definition.States, state.Name)
-			l.lowerStatement(state)
+		value := l.lowerComponentValue(s)
+		if s.Name != "" {
+			declared := l.declare(s.Name)
+			l.emit(StoreVarInst{Name: declared, Src: value, Local: l.localScope()})
 		}
-		if s.Render != nil {
-			definition.RenderFunc = l.lowerComponentFunction(s.Name+".render", nil, s.Render)
-		}
-		if s.Build != nil {
-			definition.BuildFunc = l.lowerComponentFunction(s.Name+".build", nil, s.Build)
-		}
-		for _, event := range s.Handlers {
-			functionName := s.Name + ".on." + event.Name
-			definition.Events[event.Name] = l.lowerComponentFunction(functionName, event.Params, event.Body)
-		}
-		l.currentProg.Components[s.Name] = definition
+		l.lastStatement = value
 
 	case *hir.EntityDeclStmt:
 		fields := make([]EntityFieldDef, 0, len(s.Fields))
@@ -662,10 +652,130 @@ func (l *Lowerer) lowerAssignment(s *hir.AssignStmt) {
 	}
 }
 
-func (l *Lowerer) lowerComponentFunction(name string, parameters []string, body *hir.BlockStmt) string {
+// lowerComponentValue lowers a component declaration to the hash the
+// evaluator builds for it: __type/name/state/render?/build?/events, with
+// the render, build and handler functions as closures over the enclosing
+// scope's state slots. State initializers run here, in the enclosing
+// scope, exactly as the evaluator evaluates them in the component
+// environment; the snapshot hash captures their initial values while the
+// closures keep reading and writing the live slots.
+func (l *Lowerer) lowerComponentValue(s *hir.ComponentDeclStmt) Operand {
+	definition := &ComponentDef{Name: s.Name, Events: make(map[string]string)}
+	for _, state := range s.States {
+		definition.States = append(definition.States, state.Name)
+		l.lowerStatement(state)
+	}
+	// Each component function captures the state (always, so render and
+	// handlers share one cell per state variable) plus every enclosing
+	// name its body references, exactly as a closure would. Globals are
+	// read and written directly and never captured.
+	capturesFor := func(params []string, body *hir.BlockStmt) ([]Operand, map[string]int, []string) {
+		names := append([]string(nil), definition.States...)
+		seen := make(map[string]bool, len(names))
+		for _, n := range names {
+			seen[n] = true
+		}
+		for _, n := range hir.CapturedVariables(params, body) {
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+		var ops []Operand
+		freeIdx := make(map[string]int)
+		var freeNames []string
+		for _, name := range names {
+			if resolved, ok := l.lookup(name); ok {
+				t := l.newTemp()
+				l.emit(BoxLocalInst{Dest: t, Name: resolved})
+				freeIdx[name] = len(ops)
+				ops = append(ops, t)
+				freeNames = append(freeNames, name)
+			} else if idx, ok := l.free[name]; ok {
+				t := l.newTemp()
+				l.emit(LoadFreeCellInst{Dest: t, Index: idx})
+				freeIdx[name] = len(ops)
+				ops = append(ops, t)
+				freeNames = append(freeNames, name)
+			}
+		}
+		return ops, freeIdx, freeNames
+	}
+	componentFn := func(name string, params []string, body *hir.BlockStmt) (string, []Operand) {
+		ops, freeIdx, freeNames := capturesFor(params, body)
+		fnName := l.lowerComponentFunction(name, params, body, freeIdx, freeNames)
+		return fnName, ops
+	}
+	var renderOps, buildOps []Operand
+	handlerOps := make(map[string][]Operand)
+	if s.Render != nil {
+		definition.RenderFunc, renderOps = componentFn(s.Name+".render", nil, s.Render)
+	}
+	if s.Build != nil {
+		definition.BuildFunc, buildOps = componentFn(s.Name+".build", nil, s.Build)
+	}
+	for _, event := range s.Handlers {
+		functionName := s.Name + ".on." + event.Name
+		var ops []Operand
+		definition.Events[event.Name], ops = componentFn(functionName, event.Params, event.Body)
+		handlerOps[event.Name] = ops
+	}
+	if l.currentProg != nil {
+		l.currentProg.Components[s.Name] = definition
+	}
+
+	displayName := s.Name
+	if displayName == "" {
+		displayName = "Anonymous"
+	}
+
+	var stateElems []Operand
+	for _, name := range definition.States {
+		value := Operand(ConstOperand{Value: nil})
+		if resolved, ok := l.lookup(name); ok {
+			t := l.newTemp()
+			l.emit(LoadVarInst{Dest: t, Name: resolved, Local: l.localScope()})
+			value = t
+		}
+		stateElems = append(stateElems, ConstOperand{Value: name}, value)
+	}
+	stateHash := l.newTemp()
+	l.emit(AggregateInst{Dest: stateHash, Hash: true, Elems: stateElems})
+
+	pairs := []Operand{
+		ConstOperand{Value: "__type"}, ConstOperand{Value: "Component"},
+		ConstOperand{Value: "name"}, ConstOperand{Value: displayName},
+		ConstOperand{Value: "state"}, stateHash,
+	}
+	closureFor := func(fnName string, captures []Operand) Operand {
+		t := l.newTemp()
+		l.emit(ClosureInst{Dest: t, Fn: fnName, Free: captures})
+		return t
+	}
+	if s.Render != nil {
+		pairs = append(pairs, ConstOperand{Value: "render"}, closureFor(definition.RenderFunc, renderOps))
+	}
+	if s.Build != nil {
+		pairs = append(pairs, ConstOperand{Value: "build"}, closureFor(definition.BuildFunc, buildOps))
+	}
+	var eventElems []Operand
+	for _, event := range s.Handlers {
+		eventElems = append(eventElems, ConstOperand{Value: event.Name}, closureFor(definition.Events[event.Name], handlerOps[event.Name]))
+	}
+	eventsHash := l.newTemp()
+	l.emit(AggregateInst{Dest: eventsHash, Hash: true, Elems: eventElems})
+	pairs = append(pairs, ConstOperand{Value: "events"}, eventsHash)
+
+	result := l.newTemp()
+	l.emit(AggregateInst{Dest: result, Hash: true, Elems: pairs})
+	return result
+}
+
+func (l *Lowerer) lowerComponentFunction(name string, parameters []string, body *hir.BlockStmt, freeIdx map[string]int, freeNames []string) string {
 	outerFunction := l.currentFn
 	outerBlock := l.currentBlock
-	outerDepth := len(l.scopes)
+	outerScopes := l.scopes
+	outerFree := l.free
 	// A function body's last expression is the *function's* value, not the value of
 	// whatever statement declared the function. Saving and restoring it is what
 	// keeps `fn f() { g(); }` from making the enclosing program's answer be
@@ -673,16 +783,20 @@ func (l *Lowerer) lowerComponentFunction(name string, parameters []string, body 
 	outerStatement := l.lastStatement
 	outerInMain := l.inMain
 
-	function := &Function{Name: name, Params: append([]string(nil), parameters...), Blocks: []*BasicBlock{}}
+	function := &Function{Name: name, Params: append([]string(nil), parameters...), Blocks: []*BasicBlock{}, Free: freeNames}
 	l.currentFn = function
 	l.currentBlock = l.newBlock("bb_" + name)
 	l.inMain = false
-	// Parameters bind raw in the function's own frame; body lets that shadow
-	// them (or outer names) version from there.
+	// A component function is a closure: its body sees parameters and its
+	// captured free variables (the state cells and any enclosing names it
+	// referenced), never the enclosing scope's slots by inheritance — the
+	// same reset lowerClosureBody performs.
+	l.scopes = nil
 	l.pushScope()
 	for _, p := range parameters {
 		l.bind(p)
 	}
+	l.free = freeIdx
 	// A block's value is its last statement's value, whatever kind that statement
 	// is. The evaluator says so — `evalBlockStatement` returns whatever the last
 	// statement produced — and so does the VM, which leaves it on the stack.
@@ -712,7 +826,8 @@ func (l *Lowerer) lowerComponentFunction(name string, parameters []string, body 
 	l.currentFn = outerFunction
 	l.currentBlock = outerBlock
 	l.lastStatement = outerStatement
-	l.scopes = l.scopes[:outerDepth]
+	l.scopes = outerScopes
+	l.free = outerFree
 	l.inMain = outerInMain
 	return name
 }
@@ -941,6 +1056,11 @@ func (l *Lowerer) lowerExpressionInner(expr hir.Expression) Operand {
 			Args:   args,
 		})
 		return dest
+
+	case *hir.ComponentDeclStmt:
+		// A component used as a value (`let c = component ...`) is the same
+		// declaration without the name binding: the enclosing let binds.
+		return l.lowerComponentValue(e)
 
 	case *hir.FnLit:
 		// A named function keeps its name. It used to become `fn_anon_N`, so

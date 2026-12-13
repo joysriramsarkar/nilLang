@@ -159,7 +159,7 @@ sees the trap.
 
 `tests/conformance/wasm_test.go` instantiates every non-error program in the
 shared corpus under Node and compares the inspected value with the same
-expectation the interpreter and VM use: **288 of 288** at the time of writing.
+expectation the interpreter and VM use: **291 of 291** at the time of writing.
 `compiler/wasm/execute_test.go` adds targeted cases for closures, collections,
 Optionals, Results, enums and reactivity. Both skip when Node is absent, so a
 machine without a WASM host still builds the project.
@@ -167,7 +167,7 @@ machine without a WASM host still builds the project.
 ## 9. Known limits
 
 - `task` bodies evaluate eagerly at creation and carry their settled value in a future (ABI v2); `cancel(f)` marks the future and a later `await` reports `task cancelled`. See `CONCURRENCY.md` for the scheduling and fault-timing differences from the Go engines.
-- Components and the declarative UI pipeline are outside the corpus.
+- Component declarations lower to the evaluator's hash shape (state snapshot, render/build and event closures sharing state cells); the bridge helpers `emit`/`dispatch` exist only in the Go engines' component environment, so compiled component bodies must not call them.
 - FFI crossings are not part of the WASM ABI; a WASM module cannot call C.
 - The heap is collected at block-boundary safe points (§1), so allocation
   inside one long-running block grows memory until the next safe point.

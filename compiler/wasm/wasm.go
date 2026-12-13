@@ -1019,6 +1019,15 @@ func (e *watEmitter) emitStoreVar(i mir.StoreVarInst) {
 }
 
 func (e *watEmitter) emitBoxLocal(i mir.BoxLocalInst) {
+	if e.layout.boxedGlobals[i.Name] && e.loc.boxed[e.loc.varSlot(i.Name)] {
+		// Already boxed by an earlier capture (render, then a handler):
+		// the global already holds the cell — hand it on unchanged rather
+		// than wrapping the cell in a second cell.
+		fmt.Fprintf(&e.out, "    global.get $%s\n", e.layout.globalWAT[i.Name])
+		fmt.Fprintf(&e.out, "    local.set $%s\n", e.loc.watLocal("__spill"))
+		e.storeSpillToSlot(mustSlot(e.loc, i.Dest))
+		return
+	}
 	if e.layout.boxedGlobals[i.Name] {
 		// The cell replaces the global's contents; every later access to
 		// the name goes through it (see boxedGlobals in layout.go).
@@ -1028,6 +1037,7 @@ func (e *watEmitter) emitBoxLocal(i mir.BoxLocalInst) {
 		e.storeSpillToSlot(mustSlot(e.loc, i.Dest))
 		e.localGetSlot(mustSlot(e.loc, i.Dest))
 		fmt.Fprintf(&e.out, "    global.set $%s\n", e.layout.globalWAT[i.Name])
+		e.loc.boxed[e.loc.varSlot(i.Name)] = true
 		return
 	}
 	slot := e.loc.varSlot(i.Name)
@@ -2116,6 +2126,14 @@ func (e *binEmitter) emitStoreVar(i mir.StoreVarInst) {
 }
 
 func (e *binEmitter) emitBoxLocal(i mir.BoxLocalInst) {
+	if e.layout.boxedGlobals[i.Name] && e.loc.boxed[e.loc.varSlot(i.Name)] {
+		e.out.WriteByte(opGlobalGet)
+		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		e.out.WriteByte(opLocalSet)
+		writeVarUint(&e.out, e.spillIndex())
+		e.storeSpillToSlot(mustSlot(e.loc, i.Dest))
+		return
+	}
 	if e.layout.boxedGlobals[i.Name] {
 		e.out.WriteByte(opGlobalGet)
 		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
@@ -2126,6 +2144,7 @@ func (e *binEmitter) emitBoxLocal(i mir.BoxLocalInst) {
 		e.localGet(mustSlot(e.loc, i.Dest))
 		e.out.WriteByte(opGlobalSet)
 		writeVarUint(&e.out, uint64(e.layout.globalIdx[i.Name]))
+		e.loc.boxed[e.loc.varSlot(i.Name)] = true
 		return
 	}
 	slot := e.loc.varSlot(i.Name)

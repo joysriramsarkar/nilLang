@@ -1,6 +1,6 @@
 # NilLang Canonical Language Specification
 
-**Version:** 1.0.5-draft
+**Version:** 1.0.6-draft
 **Status:** Compatibility Matrix Reference
 **Purpose:** Authoritative cross-implementation compatibility reference
 
@@ -69,7 +69,7 @@ The reference program for this subset is
 self-contained program (coupon percentages, the `ONURON500` ternary cap, the
 free-shipping threshold). `TestCartEngineAcrossEveryEngine` runs it through the
 evaluator, the VM, AOT/LLVM and WASM and compares the printed output in all
-four. The value corpus (`tests/conformance/`, 288 non-error programs) is the
+four. The value corpus (`tests/conformance/`, 291 non-error programs) is the
 wider gate; the cart program is the realistic-application gate.
 
 A subset runtime earns a construct only by running that program (or the corpus
@@ -375,3 +375,4 @@ See `alap-framework/RELATIONSHIP.md` for details.
 | 1.0.3-draft | 2026-12-12 | Engine-divergence fixes from a four-engine probe: Go truthiness aligned with SEMANTICS §4.1 and the C runtime (empty string/container and 0.0 falsy through `&&`/`||`), C float division by zero made IEEE-754 (§5.1) and float remainder implemented, INT64_MIN/-1 answered instead of trapping, WASM infinity rendering aligned to Go %g spelling, AOT wiring for upper/lower/append/trim builtins whose C functions already existed; nine corpus cases added (268 non-error programs) |
 | 1.0.4-draft | 2026-12-12 | Two resource/key decisions applied in every engine: hash keys restricted to Int/Bool/String (construction and indexing refuse other kinds by name in the C runtime and the WASM host, matching canonical Go; `get`/`hasKey` answer absent), store keys enforced STRING, and the 1024-frame call-depth limit given guards in AOT and WASM so overflow is `call frame depth exceeded` everywhere instead of a host stack crash. Pinned by `tests/conformance/limits_test.go` (270 non-error corpus programs) |
 | 1.0.5-draft | 2026-12-13 | Rust subset runtime aligned where its value model allows, verified in `onuronOS/runtime/nillang`: canonical `fn` accepted beside legacy `func`, ternary expressions with lazy arms, and `for` over ranges/strings desugared to `while` (arrays refused by name). Array/hash literals, indexing, member access and string interpolation are parse-time refusals naming the construct. The cart reference program still cannot run there — arrays and hashes remain the gap — and bytecode moves to v2 with v1 still loadable |
+| 1.0.6-draft | 2026-12-13 | Component declarations lower in every engine: HIR carries them as expressions, MIR emits the evaluator's hash shape (state snapshot with render/build/event closures capturing shared state cells), and the AST compiler leaves the hash on the stack for let-bindings. The three-engine ratchet is now empty (291 non-error corpus programs, including component state/handler/render cases) |

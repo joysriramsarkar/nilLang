@@ -2451,6 +2451,52 @@ var conformanceCases = []ConformanceCase{
 		Source:   `let x = 0; let f = task { x = 42; return x; }; await f; x;`,
 		Expected: int64(42),
 	},
+	{
+		Name: "Component State Snapshot",
+		Source: `
+			let c = component Counter {
+				state count: i32 = 0;
+				render {
+					return count;
+				}
+				on inc {
+					count = count + 1;
+				}
+			};
+			c.state.count;
+			`,
+		Expected: int64(0),
+	},
+	{
+		Name: "Component Handler Mutates State Render Reads",
+		Source: `
+			let c = component Counter {
+				state count: i32 = 0;
+				render {
+					return count;
+				}
+				on inc {
+					count = count + 1;
+				}
+			};
+			c.events.inc();
+			c.render();
+			`,
+		Expected: int64(1),
+	},
+	{
+		Name: "Component Declaration Binds Its Name",
+		Source: `
+			component Counter {
+				state count: i32 = 5;
+				render {
+					return count;
+				}
+			}
+			Counter.render();
+			`,
+		Expected: int64(5),
+	},
 }
 
 // TestDualEngineConformance runs every case through the interpreter and the virtual

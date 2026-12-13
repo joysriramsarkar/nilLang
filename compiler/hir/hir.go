@@ -458,6 +458,15 @@ type ComponentDeclStmt struct {
 }
 
 func (s *ComponentDeclStmt) stmtNode() {}
+
+// exprNode makes a component declaration usable as a value: as a statement
+// it binds its name, as an expression (`let c = component ...`) it is the
+// component hash the evaluator builds. Its type is Any, matching how the
+// evaluator's hash is treated by the checker.
+func (s *ComponentDeclStmt) exprNode() {}
+func (s *ComponentDeclStmt) Type() types.Type {
+	return types.Any
+}
 func (s *ComponentDeclStmt) String() string {
 	return fmt.Sprintf("component %s { states=%d handlers=%d }", s.Name, len(s.States), len(s.Handlers))
 }
