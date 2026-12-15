@@ -69,17 +69,19 @@ func (s *Signal[T]) Peek() T {
 
 // Set writes and notifies (batched when inside Batch).
 func (s *Signal[T]) Set(v T) {
+	// Lock order is always global mu then s.mu (Get does the same); taking
+	// them in the opposite order here deadlocks against a concurrent Get.
+	mu.Lock()
 	s.mu.Lock()
 	s.value = v
-	mu.Lock()
 	epoch++
 	watchers := make([]*Effect, 0, len(s.watchers))
 	for e := range s.watchers {
 		watchers = append(watchers, e)
 	}
 	listeners := append([]func(T){}, s.listeners...)
-	mu.Unlock()
 	s.mu.Unlock()
+	mu.Unlock()
 	for _, l := range listeners {
 		l(v)
 	}

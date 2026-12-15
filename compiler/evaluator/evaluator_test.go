@@ -327,6 +327,24 @@ func TestSubstrNegativeLength(t *testing.T) {
 	}
 }
 
+func TestSubstrHugeLengthDoesNotOverflow(t *testing.T) {
+	evaluated := testEval(`substr("hello", 1, 9223372036854775807)`)
+	str, ok := evaluated.(*object.String)
+	if !ok || str.Value != "ello" {
+		t.Fatalf("expected %q, got %T (%+v)", "ello", evaluated, evaluated)
+	}
+}
+
+func TestEmptyFunctionBodyEvaluatesToNull(t *testing.T) {
+	evaluated := testEval(`
+fn f() {}
+f()
+`)
+	if evaluated != object.NULL {
+		t.Fatalf("expected NULL for an empty function body, got %T (%+v)", evaluated, evaluated)
+	}
+}
+
 func TestFieldAssignmentOnHash(t *testing.T) {
 	evaluated := testEval(`
 let h = {"x": 1};

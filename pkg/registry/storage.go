@@ -50,32 +50,43 @@ func NewStorage(dataDir string) (*Storage, error) {
 		}
 	}
 
-	// Load existing data
+	// Load existing data. Missing files are fine (fresh registry); unreadable
+	// or corrupt files are not: silently starting empty would drop the user
+	// table and reopen the unauthenticated bootstrap state.
 	if err := storage.load(); err != nil {
-		// If no data exists, start fresh
-		return storage, nil
+		return nil, fmt.Errorf("failed to load registry data: %w", err)
 	}
 
 	return storage, nil
 }
 
+// readJSONFile decodes path into v. A missing file is not an error; anything
+// else (permission failure, corrupt JSON) is.
+func readJSONFile(path string, v interface{}) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("corrupt %s: %w", path, err)
+	}
+	return nil
+}
+
 func (s *Storage) load() error {
 	// Load packages index
 	indexPath := filepath.Join(s.dataDir, "index.json")
-	if data, err := os.ReadFile(indexPath); err == nil {
-		var packages map[string]*PackageInfo
-		if err := json.Unmarshal(data, &packages); err == nil {
-			s.packages = packages
-		}
+	if err := readJSONFile(indexPath, &s.packages); err != nil {
+		return err
 	}
 
 	// Load versions
 	versionsPath := filepath.Join(s.dataDir, "versions.json")
-	if data, err := os.ReadFile(versionsPath); err == nil {
-		var versions map[string][]*VersionInfo
-		if err := json.Unmarshal(data, &versions); err == nil {
-			s.versions = versions
-		}
+	if err := readJSONFile(versionsPath, &s.versions); err != nil {
+		return err
 	}
 
 	// Load users. The on-disk form is userRecord, not User: User deliberately
@@ -83,23 +94,21 @@ func (s *Storage) load() error {
 	// restart or every login breaks and the "no users yet" bootstrap state
 	// (which relaxes authorization) comes back.
 	usersPath := filepath.Join(s.dataDir, "users.json")
-	if data, err := os.ReadFile(usersPath); err == nil {
-		var records map[string]*userRecord
-		if err := json.Unmarshal(data, &records); err == nil {
-			s.users = make(map[string]*User, len(records))
-			for name, rec := range records {
-				s.users[name] = rec.toUser()
-			}
+	var records map[string]*userRecord
+	if err := readJSONFile(usersPath, &records); err != nil {
+		return err
+	}
+	if records != nil {
+		s.users = make(map[string]*User, len(records))
+		for name, rec := range records {
+			s.users[name] = rec.toUser()
 		}
 	}
 
 	// Load package ownership
 	ownersPath := filepath.Join(s.dataDir, "owners.json")
-	if data, err := os.ReadFile(ownersPath); err == nil {
-		var owners map[string]string
-		if err := json.Unmarshal(data, &owners); err == nil {
-			s.owners = owners
-		}
+	if err := readJSONFile(ownersPath, &s.owners); err != nil {
+		return err
 	}
 	// Packages published before owners.json existed carry the owner in the
 	// index itself; adopt those so an upgrade does not orphan ownership.
@@ -155,34 +164,37 @@ func (r *userRecord) toUser() *User {
 }
 
 func (s *Storage) save() error {
-	// Save packages index
-	indexPath := filepath.Join(s.dataDir, "index.json")
-	if data, err := json.MarshalIndent(s.packages, "", "  "); err == nil {
-		os.WriteFile(indexPath, data, 0644)
+	write := func(path string, v interface{}, perm os.FileMode) error {
+		data, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal %s: %w", path, err)
+		}
+		if err := os.WriteFile(path, data, perm); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
+		}
+		return nil
 	}
 
-	// Save versions
-	versionsPath := filepath.Join(s.dataDir, "versions.json")
-	if data, err := json.MarshalIndent(s.versions, "", "  "); err == nil {
-		os.WriteFile(versionsPath, data, 0644)
+	if err := write(filepath.Join(s.dataDir, "index.json"), s.packages, 0644); err != nil {
+		return err
+	}
+	if err := write(filepath.Join(s.dataDir, "versions.json"), s.versions, 0644); err != nil {
+		return err
 	}
 
 	// Save users in record form (includes the password hash/salt that User
 	// never serializes). The file holds API keys and password hashes, so it
 	// is owner-only.
-	usersPath := filepath.Join(s.dataDir, "users.json")
 	records := make(map[string]*userRecord, len(s.users))
 	for name, u := range s.users {
 		records[name] = recordOfUser(u)
 	}
-	if data, err := json.MarshalIndent(records, "", "  "); err == nil {
-		os.WriteFile(usersPath, data, 0600)
+	if err := write(filepath.Join(s.dataDir, "users.json"), records, 0600); err != nil {
+		return err
 	}
 
-	// Save package ownership
-	ownersPath := filepath.Join(s.dataDir, "owners.json")
-	if data, err := json.MarshalIndent(s.owners, "", "  "); err == nil {
-		os.WriteFile(ownersPath, data, 0644)
+	if err := write(filepath.Join(s.dataDir, "owners.json"), s.owners, 0644); err != nil {
+		return err
 	}
 
 	return nil
@@ -284,13 +296,20 @@ func (s *Storage) SearchPackages(req *PackageSearchRequest) []*PackageInfo {
 
 	// Pagination
 	if req.Page > 0 && req.PerPage > 0 {
-		start := (req.Page - 1) * req.PerPage
-		end := start + req.PerPage
-		if start >= len(results) {
+		n := len(results)
+		pages := n / req.PerPage
+		if n%req.PerPage != 0 {
+			pages++
+		}
+		if req.Page > pages {
 			return []*PackageInfo{}
 		}
-		if end > len(results) {
-			end = len(results)
+		// Page is bounded by pages, so start cannot overflow; clamp end
+		// against n instead of adding PerPage blindly.
+		start := (req.Page - 1) * req.PerPage
+		end := n
+		if req.PerPage < n-start {
+			end = start + req.PerPage
 		}
 		results = results[start:end]
 	}

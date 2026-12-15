@@ -553,9 +553,12 @@ var Builtins = map[string]*object.Builtin{
 					if length <= 0 {
 						return &object.String{Value: ""}
 					}
-					if start+length < end {
-						end = start + length
+					// Clamp instead of comparing start+length: the sum can
+					// overflow for a huge length and produce a negative end.
+					if remaining := end - start; length > remaining {
+						length = remaining
 					}
+					end = start + length
 				}
 			}
 			return &object.String{Value: string(runes[start:end])}

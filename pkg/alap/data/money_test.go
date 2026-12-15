@@ -1,6 +1,7 @@
 package data
 
 import (
+	"math"
 	"testing"
 )
 
@@ -23,16 +24,24 @@ func TestMoneyArithmetic(t *testing.T) {
 	}
 
 	// Multiplication by scalar: ৳12.50 * 2 = ৳25.00
-	mul := m1.Mul(2.0)
-	if mul.Minor != 2500 {
-		t.Fatalf("expected 2500, got %d", mul.Minor)
+	mul, err := m1.Mul(2.0)
+	if err != nil || mul.Minor != 2500 {
+		t.Fatalf("expected 2500, got %d (err %v)", mul.Minor, err)
 	}
 
 	// Multiplication by quantity: ৳20.00/kg * 2.5 kg = ৳50.00
 	unitPrice := NewMoney(2000, "BDT")
-	total := unitPrice.MulQty(2500, 1000)
-	if total.Minor != 5000 {
-		t.Fatalf("expected 5000 (৳50.00), got %d", total.Minor)
+	total, err := unitPrice.MulQty(2500, 1000)
+	if err != nil || total.Minor != 5000 {
+		t.Fatalf("expected 5000 (৳50.00), got %d (err %v)", total.Minor, err)
+	}
+
+	// Overflow is reported, not wrapped into a plausible-looking total.
+	if _, err := NewMoney(math.MaxInt64, "BDT").Mul(2.0); err != ErrOverflow {
+		t.Fatalf("expected ErrOverflow from Mul, got %v", err)
+	}
+	if _, err := NewMoney(math.MaxInt64, "BDT").MulQty(2, 1); err != ErrOverflow {
+		t.Fatalf("expected ErrOverflow from MulQty, got %v", err)
 	}
 }
 

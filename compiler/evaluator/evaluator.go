@@ -712,6 +712,11 @@ func evalBlockStatement(block *ast.BlockStatement, env *object.Environment) obje
 		}
 	}
 
+	if result == nil {
+		// An empty block (e.g. an empty function body) still has to produce a
+		// value: a nil interface would panic as soon as a caller inspects it.
+		return object.NULL
+	}
 	return result
 }
 

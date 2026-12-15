@@ -143,10 +143,10 @@ func (t *Task) SpawnWithScope(action func(ctx context.Context) (object.Object, e
 			return
 		}
 
-		child.mu.Lock()
-		child.status = StatusFulfilled
-		child.mu.Unlock()
-		child.future.Complete(result, nil)
+		// Idempotent: a concurrent Cancel (e.g. a sibling fault) may already
+		// have settled this task, and the status must not disagree with the
+		// future it already completed.
+		child.Fulfill(result)
 	}()
 
 	return child
@@ -231,7 +231,8 @@ func (t *Task) CollectFutures() []*object.Future {
 // A faulted child cancels its siblings through Fail, not through Cancel.
 func (t *Task) Cancel() {
 	t.mu.Lock()
-	if t.status == StatusCancelled {
+	switch t.status {
+	case StatusFulfilled, StatusFaulted, StatusCancelled:
 		t.mu.Unlock()
 		return
 	}

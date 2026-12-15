@@ -261,9 +261,11 @@ func (t *Transport) handleConnection(conn net.Conn) {
 			break
 		}
 
+		t.mu.Lock()
 		connection.BytesRecv = counter.n
 		connection.MessagesRecv++
 		connection.LastActive = time.Now()
+		t.mu.Unlock()
 
 		if t.onMessage != nil {
 			t.onMessage(&msg)
@@ -333,9 +335,10 @@ func (t *Transport) Connect(address string, deviceID string) (*Connection, error
 func (t *Transport) Send(deviceID string, msg *Message) error {
 	t.mu.RLock()
 	conn, exists := t.connections[deviceID]
+	connected := exists && conn.Connected
 	t.mu.RUnlock()
 
-	if !exists || !conn.Connected {
+	if !connected {
 		return fmt.Errorf("device not connected: %s", deviceID)
 	}
 
@@ -349,19 +352,28 @@ func (t *Transport) Send(deviceID string, msg *Message) error {
 		return fmt.Errorf("failed to send message: %w", err)
 	}
 
+	t.mu.Lock()
 	conn.BytesSent += int64(n)
 	conn.MessagesSent++
 	conn.LastActive = time.Now()
+	t.mu.Unlock()
 
 	return nil
 }
 
 // Broadcast sends a message to all connected devices
 func (t *Transport) Broadcast(msg *Message) error {
+	// Snapshot the peers and release the lock: Send takes the read lock
+	// itself, and a re-entrant RLock deadlocks as soon as a writer is
+	// waiting between the two acquisitions.
 	t.mu.RLock()
-	defer t.mu.RUnlock()
-
+	deviceIDs := make([]string, 0, len(t.connections))
 	for deviceID := range t.connections {
+		deviceIDs = append(deviceIDs, deviceID)
+	}
+	t.mu.RUnlock()
+
+	for _, deviceID := range deviceIDs {
 		if err := t.Send(deviceID, msg); err != nil {
 			// Log error but continue
 			fmt.Printf("⚠️  Failed to send to %s: %v\n", deviceID, err)

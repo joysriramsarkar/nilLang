@@ -808,6 +808,12 @@ const webUITemplate = `<!DOCTYPE html>
     </div>
 
     <script>
+        function escapeHTML(value) {
+            return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+            });
+        }
+
         async function loadStats() {
             try {
                 const res = await fetch('/api/v1/packages/stats');
@@ -835,11 +841,11 @@ const webUITemplate = `<!DOCTYPE html>
 
                 container.innerHTML = packages.map(function(pkg) {
                     return '<div class="package-card">' +
-                        '<span class="package-name">' + pkg.name + '</span>' +
-                        '<span class="package-version">v' + pkg.version + '</span>' +
-                        '<div class="package-desc">' + (pkg.description || 'No description') + '</div>' +
+                        '<span class="package-name">' + escapeHTML(pkg.name) + '</span>' +
+                        '<span class="package-version">v' + escapeHTML(pkg.version) + '</span>' +
+                        '<div class="package-desc">' + escapeHTML(pkg.description || 'No description') + '</div>' +
                         '<div class="package-meta">' +
-                            'লেখক: ' + pkg.author + ' | ডাউনলোড: ' + pkg.downloads + ' | টার্গেট: ' + (pkg.targets || []).join(', ') +
+                            'লেখক: ' + escapeHTML(pkg.author) + ' | ডাউনলোড: ' + escapeHTML(pkg.downloads) + ' | টার্গেট: ' + escapeHTML((pkg.targets || []).join(', ')) +
                         '</div>' +
                     '</div>';
                 }).join('');

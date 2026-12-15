@@ -99,6 +99,9 @@ func ParseMoney(s string, currency ...string) (Money, error) {
 		}
 	}
 
+	if major > (math.MaxInt64-minor)/100 {
+		return Money{}, ErrOverflow
+	}
 	totalMinor := major*100 + minor
 	if neg {
 		totalMinor = -totalMinor
@@ -166,25 +169,76 @@ func (m Money) MulDecimalChecked(d Decimal) (Money, error) {
 	if m.Minor == 0 || d.Value == 0 {
 		return NewMoney(0, m.Currency), nil
 	}
-	prod := m.Minor * d.Value
-	if prod/m.Minor != d.Value {
+	prod, ok := mulInt64(m.Minor, d.Value)
+	if !ok {
 		return Money{}, ErrOverflow
 	}
-	return NewMoney(prod/DecimalScale, m.Currency), nil
+	half := int64(DecimalScale / 2)
+	if prod >= 0 {
+		if prod > math.MaxInt64-half {
+			return Money{}, ErrOverflow
+		}
+		return NewMoney((prod+half)/DecimalScale, m.Currency), nil
+	}
+	if prod < math.MinInt64+half {
+		return Money{}, ErrOverflow
+	}
+	return NewMoney((prod-half)/DecimalScale, m.Currency), nil
+}
+
+// mulInt64 multiplies two int64 values. The bool reports whether the result
+// is valid (false means overflow).
+func mulInt64(a, b int64) (int64, bool) {
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	if (a == -1 && b == math.MinInt64) || (b == -1 && a == math.MinInt64) {
+		return 0, false
+	}
+	p := a * b
+	if p/b != a {
+		return 0, false
+	}
+	return p, true
+}
+
+// addInt64 adds two int64 values; false means overflow.
+func addInt64(a, b int64) (int64, bool) {
+	s := a + b
+	if (b > 0 && s < a) || (b < 0 && s > a) {
+		return 0, false
+	}
+	return s, true
+}
+
+// subInt64 subtracts b from a; false means overflow.
+func subInt64(a, b int64) (int64, bool) {
+	d := a - b
+	if (b < 0 && d < a) || (b > 0 && d > a) {
+		return 0, false
+	}
+	return d, true
 }
 
 // Mul multiplies Money by an exact floating scalar and rounds to nearest minor unit
-func (m Money) Mul(factor float64) Money {
+func (m Money) Mul(factor float64) (Money, error) {
 	res := math.Round(float64(m.Minor) * factor)
-	return NewMoney(int64(res), m.Currency)
+	if math.IsNaN(res) || math.IsInf(res, 0) || res >= math.MaxInt64 || res < math.MinInt64 {
+		return Money{}, ErrOverflow
+	}
+	return NewMoney(int64(res), m.Currency), nil
 }
 
 // MulQty multiplies unit price by quantity given in scaled minor units (e.g. 2.5 kg = 2500 with scale=1000)
-func (m Money) MulQty(qtyMinor int64, scale int64) Money {
+func (m Money) MulQty(qtyMinor int64, scale int64) (Money, error) {
 	if scale == 0 {
 		scale = 1000
 	}
-	return NewMoney((m.Minor*qtyMinor)/scale, m.Currency)
+	prod, ok := mulInt64(m.Minor, qtyMinor)
+	if !ok {
+		return Money{}, ErrOverflow
+	}
+	return NewMoney(prod/scale, m.Currency), nil
 }
 
 // Div divides Money evenly by an integer divisor
@@ -271,14 +325,20 @@ func (m Money) MulRatio(numerator, denominator int64) (Money, error) {
 	if denominator == 0 {
 		return Money{}, fmt.Errorf("division by zero in MulRatio")
 	}
-	prod := m.Minor * numerator
-	var newMinor int64
-	if (prod >= 0 && denominator > 0) || (prod < 0 && denominator < 0) {
-		newMinor = (prod + denominator/2) / denominator
-	} else {
-		newMinor = (prod - denominator/2) / denominator
+	prod, ok := mulInt64(m.Minor, numerator)
+	if !ok {
+		return Money{}, ErrOverflow
 	}
-	return NewMoney(newMinor, m.Currency), nil
+	var numer int64
+	if (prod >= 0 && denominator > 0) || (prod < 0 && denominator < 0) {
+		numer, ok = addInt64(prod, denominator/2)
+	} else {
+		numer, ok = subInt64(prod, denominator/2)
+	}
+	if !ok {
+		return Money{}, ErrOverflow
+	}
+	return NewMoney(numer/denominator, m.Currency), nil
 }
 
 // Round returns the Money value (already canonical exact minor units)
@@ -296,6 +356,9 @@ func (m Money) Allocate(ratios ...int64) ([]Money, error) {
 		if r < 0 {
 			return nil, fmt.Errorf("ratio weight cannot be negative: %d", r)
 		}
+		if r > math.MaxInt64-totalRatio {
+			return nil, ErrOverflow
+		}
 		totalRatio += r
 	}
 	if totalRatio == 0 {
@@ -305,9 +368,16 @@ func (m Money) Allocate(ratios ...int64) ([]Money, error) {
 	results := make([]Money, len(ratios))
 	remainder := m.Minor
 	for i, r := range ratios {
-		share := (m.Minor * r) / totalRatio
+		prod, ok := mulInt64(m.Minor, r)
+		if !ok {
+			return nil, ErrOverflow
+		}
+		share := prod / totalRatio
 		results[i] = NewMoney(share, m.Currency)
-		remainder -= share
+		remainder, ok = subInt64(remainder, share)
+		if !ok {
+			return nil, ErrOverflow
+		}
 	}
 
 	// Distribute leftover minor units one by one
